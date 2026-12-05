@@ -88,20 +88,29 @@ export class WakeWordService {
 
   /**
    * Checks if an utterance matches the configured wake-up phrase.
+   * Matches "Aira", "Hey Aira", "Hi Aira", and multilingual variations.
    */
   public matchesPhrase(utterance: string): boolean {
-    if (!this.config.phrase.trim()) return false;
+    if (!utterance) return false;
     const normUtterance = this.normalize(utterance);
-    const normTarget = this.normalize(this.config.phrase);
-
-    if (!normTarget) return false;
+    const normTarget = this.normalize(this.config.phrase || "Hey AIRA");
 
     if (this.config.matchMode === "exact") {
-      return normUtterance === normTarget;
+      return normUtterance === normTarget || normUtterance === "aira";
     }
 
-    // Default "contains" mode
-    return normUtterance.includes(normTarget);
+    // Default "contains" mode: check target or universal variations
+    if (normTarget && normUtterance.includes(normTarget)) {
+      return true;
+    }
+
+    // Universal wake-word matching ("aira", "hey aira", "hi aira", "shono aira", "suno aira")
+    const wakeRegex = /\b(hey aira|hi aira|hello aira|ok aira|okay aira|suno aira|shono aira|aira)\b/i;
+    if (wakeRegex.test(normUtterance) || normUtterance.includes("ऐरा") || normUtterance.includes("আইরা")) {
+      return true;
+    }
+
+    return false;
   }
 
   /**
@@ -217,9 +226,10 @@ export class WakeWordService {
         if (!this.config.enabled) return;
 
         for (let i = event.resultIndex; i < event.results.length; ++i) {
+          // Ignore interim partial transcripts so a single spoken command never double-triggers
+          if (!event.results[i].isFinal) continue;
           const transcript = event.results[i][0].transcript;
           if (this.matchesPhrase(transcript)) {
-            console.log("Wake phrase recognized by SpeechRecognition:", transcript);
             this.triggerWake(this.config.phrase);
             break;
           }

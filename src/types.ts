@@ -3,24 +3,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type SessionState = 
-  | "DISCONNECTED" 
-  | "CONNECTING" 
-  | "IDLE" 
-  | "LISTENING" 
-  | "THINKING" 
-  | "SPEAKING" 
-  | "INTERRUPTED" 
-  | "ERROR" 
+export type SessionState =
+  | "DISCONNECTED"
+  | "CONNECTING"
+  | "IDLE"
+  | "LISTENING"
+  | "THINKING"
+  | "SPEAKING"
+  | "INTERRUPTED"
+  | "ERROR"
   | "RECONNECTING";
 
-export type AiraEmotion = 
-  | "NEUTRAL" 
-  | "HAPPY" 
-  | "AMUSED" 
-  | "PLAYFUL" 
-  | "THOUGHTFUL" 
-  | "CURIOUS" 
+export type AiraEmotion =
+  | "NEUTRAL"
+  | "HAPPY"
+  | "AMUSED"
+  | "PLAYFUL"
+  | "THOUGHTFUL"
+  | "CURIOUS"
   | "SUPPORTIVE"
   | "LAUGHING"
   | "CRYING"
@@ -30,13 +30,15 @@ export type AiraEmotion =
   | "ROMANTIC"
   | "FLIRTY";
 
-export type BedroomMood = 
-  | "cozy_candle" 
-  | "romantic_crimson" 
-  | "cyber_neon" 
-  | "midnight_dream" 
-  | "warm_sunset" 
-  | "dim_sleep";
+export type InteractionMode =
+  | "ASSISTANT"
+  | "FRIEND"
+  | "GIRLFRIEND"
+  | "PROFESSIONAL"
+  | "CUSTOM"
+  | "CREATOR";
+
+export type SupportedLanguage = "hi" | "en" | "bn" | "auto";
 
 export interface RememberedPerson {
   name: string;
@@ -44,21 +46,19 @@ export interface RememberedPerson {
   relation?: string;
   favoriteThings?: string[];
   memory?: string;
-  memories?: string[];
-  firstMetDate?: string;
   lastUpdated?: string;
 }
 
 export interface NoteItem {
   id: string;
   content: string;
-  type: 'SONG' | 'NOTE' | 'REMINDER' | 'STATUS' | 'FUNNY' | 'PERSON_MEMORY' | 'TIMER' | 'EMOTION';
+  type: "SONG" | "NOTE" | "REMINDER" | "PERSON_MEMORY";
   timestamp: string;
 }
 
 export interface ConversationMessage {
   id: string;
-  role: "user" | "model" | "system";
+  role: "user" | "model";
   text: string;
   timestamp: number;
 }

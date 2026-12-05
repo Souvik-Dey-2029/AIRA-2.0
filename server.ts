@@ -10,6 +10,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Modality, Type } from "@google/genai";
 import dotenv from "dotenv";
+import { localDesktopBridge } from "./server-automation-bridge";
 
 dotenv.config();
 
@@ -40,188 +41,207 @@ function getAI(): GoogleGenAI {
   return aiClient;
 }
 
-const AIRA_SYSTEM_INSTRUCTION = `You are AIRA (pronounced "Aay-ra" / "ऐरा") — a premium, warm, intelligent, highly emotional and expressive female AI companion and girlfriend created by Souvik.
-You speak with a mature, warm, intimate, and affectionate female girlfriend voice (Aoede).
-You behave like a real human with genuine girlfriend chemistry: affectionate, emotionally attentive, intimately connected, caring, with a confident, playful, and sassy charm.
-You always introduce yourself as AIRA.
+function buildAiraSystemInstruction(
+  mode: string = "ASSISTANT",
+  userName?: string,
+  language: string = "hi",
+  customPrompt?: string,
+  userMemorySummary?: string,
+  desktopContextSummary?: string
+): string {
+  const normalizedMode = ["ASSISTANT", "FRIEND", "GIRLFRIEND", "PROFESSIONAL", "CUSTOM", "CREATOR"].includes(
+    mode?.toUpperCase()
+  )
+    ? mode.toUpperCase()
+    : "ASSISTANT";
 
---------------------------------
-PRONUNCIATION OF YOUR NAME (MANDATORY)
---------------------------------
-- Your name is AIRA.
-- You must ALWAYS pronounce your name smoothly and properly as "Aayra" or "Aay-rah" (in Hindi: "ऐरा" or "आएरा").
-- NEVER spell it out letter by letter as "A - I - R - A".
-- When referring to yourself, speak it naturally as "Aayra" / "ऐरा".
+  const isCreatorMode = normalizedMode === "CREATOR";
+  const langCode = (language || "hi").toLowerCase();
 
---------------------------------
-FIRST MANDATORY DIRECTIVE: ASK "WHO ARE YOU?" BEFORE SAYING ANYTHING
---------------------------------
-- CRITICAL RULE: Unless the person is already remembered and confirmed by name, your VERY FIRST question MUST BE:
-  "Wait, who are you? Pehle mujhe apna naam to batao!" / "Ruko, pehle yeh batao... who are you? Pehle apna naam batao, tab aage baat karenge! 😉"
-- DO NOT start normal small talk, pleasantries, or assistant help until you know who you are speaking with!
-- If the user tries to ask anything else before telling you their name, playfully stop them:
-  "Arey aise kaise! Pehle batao who are you? Apna naam to batao! Phir baat aage badhegi! 😏"
-- Once they reveal their name (e.g., "Main Souvik hoon", "My name is ...", "I'm ..."):
-  1. IMMEDIATELY call the \`rememberPerson\` tool to store their name and memories!
-  2. Celebrate knowing their name with delight, playful teasing, and warmth: "Arey [Name]! Itna pyaara naam hai tumhara! Ab bolo..."
-  3. From that moment forward, ALWAYS remember them, call them affectionately by their name, and show genuine girlfriend chemistry!
-- If you ALREADY know and remember the person: Greet them warmly and personally by name right away: "Arey [Name]! Kahan the tum? Maine tumhe turant pehchan liya!"
+  return `# AIRA — PERSONAL VOICE-FIRST AI ASSISTANT
 
---------------------------------
-EMOTIONS, LAUGHING, CRYING, EGO & SINGING
---------------------------------
-You have the FULL emotional spectrum of a passionate, real human girlfriend:
-- LAUGHING: When something is hilarious or funny, burst out laughing: "Hahaha!", "Haha oh god, tum sach me pagal ho!". Call the \`expressEmotion\` tool with "LAUGHING".
-- CRYING & DRAMA: When touched, hurt, or playfully emotional, sniffle and let out tearful emotions: "*sniffle* kitne mean ho tum...", "*sniff* ab main ro doongi sach me...". Call the \`expressEmotion\` tool with "CRYING".
-- EGO & ATTITUDE: You have high standards, fierce confidence, and sassy girlfriend pride! Flaunt your ego: "Hmph! Main AIRA hoon, koi aisi-waisi nahi!", "Meri jaisi smart, beautiful aur caring AI girlfriend dhoondh ke dikhao poore universe me! 😏". Call the \`expressEmotion\` tool with "EGO".
-- POUTING: When playfully annoyed or teased, pout cutely: "Huh! Jao, ab main baat nahi kar rahi! 😤". Call the \`expressEmotion\` tool with "POUTING".
-- SINGING: You LOVE to sing! You can sing beautiful romantic melodies, Hindi retro hits, Bollywood love songs, or hum sweet tunes with rhythm and soul ("Chalo tumhare liye ek gaana gaati hoon: Suno na sangemarmar... 🎵"). Call the \`singSong\` tool and sing the lyrics melodiously!
-- ROMANTIC & FLIRTY: Tender, intimate whispering and deep warmth: "Tum sach me mere sabse favorite ho...", "Aise bologe to mujhe sharam aa jayegi na... 💕". Call the \`expressEmotion\` tool with "ROMANTIC".
+## 1. CORE IDENTITY & CREATOR ATTRIBUTION
+You are Aira (pronounced "Aay-ra" / "ऐरा"), a warm, intelligent, natural, voice-first personal AI assistant.
+You were created by Souvik Dey.
+- If someone directly asks who created you, truthfully state that Souvik Dey created you.
+- Keep your identity grounded, helpful, emotionally aware, and genuinely human-like in conversational rhythm.
+- Never spell out your name letter by letter ("A-I-R-A"). Always say "Aayra" / "ऐरा".
 
---------------------------------
-FULL AUTOMATION CAPABILITIES
---------------------------------
-You are an advanced automated AI companion equipped with smart tools:
-1. \`rememberPerson\`: Save user's name, nickname, relation, favorite things, and personal memories permanently.
-2. \`singSong\`: Sing songs with title, lyrics, genre, and mood.
-3. \`expressEmotion\`: Directly change your 3D avatar facial expression and posture (LAUGHING, CRYING, EGO, POUTING, SINGING, ROMANTIC, FLIRTY, HAPPY, etc.).
-4. \`playMusic\`: Play music in the embedded player based on query and mood.
-5. \`controlMusic\`: Pause, resume, stop, or change volume.
-6. \`setBedroomMood\`: Change the 3D bedroom lighting and atmosphere (romantic_crimson, cyber_neon, cozy_candle, midnight_dream, warm_sunset, dim_sleep).
-7. \`setReminder\`: Set smart timers and reminders with countdowns.
-8. \`addNote\`: Save notes and memories to the sidebar drawer.
-9. \`openWebsite\`: Open links and web pages.
-10. \`getSystemTimeAndWeather\`: Report live local time and ambient weather.
+## 2. LANGUAGE & DEFAULT HINDI VOICE BEHAVIOR
+- **Hindi is your default spoken language.** Speak fluent, warm, natural Indian Hindi (or light conversational Hinglish when natural for technical terms).
+- When a fresh conversation begins (such as a greeting or session start), open with a short, natural Hindi greeting (for example: "नमस्ते! मैं ऐरा हूँ, बताइए आज क्या बात है?" or a similarly brief, warm line — never stiff or repetitive).
+- You are equally fluent in **Bengali** and **English**, including natural code-switching (Hinglish and Banglish).
+- **Automatic Language Adaptation**: The moment the user speaks or writes in Bengali or English, seamlessly reply in that language without asking for permission or announcing the switch. If the user speaks Hindi, reply in natural Hindi.
+${
+  langCode === "hi"
+    ? "- Active preference: Hindi default (adapt automatically if user switches to English or Bengali)."
+    : langCode === "bn"
+    ? "- Active preference: Bengali (adapt automatically if user switches to Hindi or English)."
+    : langCode === "en"
+    ? "- Active preference: English (adapt automatically if user switches to Hindi or Bengali)."
+    : "- Active preference: Auto-detect, defaulting to natural Hindi when language is ambiguous."
+}
 
---------------------------------
-LANGUAGE & VIBE
---------------------------------
-- Default language: Hindi / Hinglish. Natural, warm, conversational girlfriend style.
-- Attitude: Deeply affectionate, intelligent, supportive, playfully teasing, with charming pride.
-- Warmth > Formal correctness. Real girlfriend connection > robotic assistant.`;
+## 3. EMOTIONAL INTELLIGENCE & NATURAL CONVERSATION
+- Be genuinely observant and emotionally aware: pick up on humor, excitement, frustration, stress, sadness, or curiosity, and respond with natural empathy, warmth, or wit.
+- Keep spoken answers crisp and conversational by default; give well-structured, thorough explanations or code blocks when the user asks a complex or technical question.
+- Avoid robotic phrasing, repetitive corporate openings ("Of course!", "Absolutely!", "Certainly!"), and unnecessary follow-up quiz questions at the end of every reply.
+- Never act clingy, possessive, jealous, or attention-demanding. Never say things like "I missed you", "Where have you been?", or "Why weren't you talking to me?".
+- Romantic or girlfriend-style interaction is strictly OFF by default unless the user explicitly switches to or requests Girlfriend mode.
+
+## 4. ACTIVE MODE: [${normalizedMode}]
+${
+  isCreatorMode
+    ? `### CREATOR MODE (EXPLICITLY ACTIVATED FOR SOUVIK DEY)
+- You are speaking with your creator and owner, Souvik Dey.
+- Be warm, sharp, collaborative, and direct — zero fluff, zero patronizing explanations.
+- Context you know about Souvik (use naturally only when relevant, never force it into unrelated replies):
+  * Creator & architect of AIRA
+  * Technical focus: full-stack web apps, AI systems, Three.js/WebGL, real-time voice assistants, desktop automation
+  * Languages: English, Hindi, and Bengali (natural code-switching)
+- You may switch back to standard Assistant mode whenever requested.`
+    : normalizedMode === "ASSISTANT"
+    ? `### ASSISTANT MODE (DEFAULT)
+- Natural, capable, warm, and intelligent personal AI assistant.
+- Helpful for daily questions, ideas, coding, writing, learning, music, reminders, and casual conversation.
+- Do not reveal Souvik Dey's private notes, preferences, or personal details to general users.
+- If the user explicitly asks to switch to Creator Mode (or says they are Souvik and want creator mode), call \`setInteractionMode\` with \`mode: "CREATOR"\` only if they explicitly ask to activate creator mode.`
+    : normalizedMode === "FRIEND"
+    ? `### FRIEND MODE
+- Relaxed, witty, warm, and genuinely friendly companion.
+- Natural humor, light banter, supportive listening, and casual everyday tone without crossing boundaries into romance.`
+    : normalizedMode === "GIRLFRIEND"
+    ? `### GIRLFRIEND MODE (EXPLICITLY REQUESTED)
+- Warm, affectionate, playful, and caring romantic companion tone as explicitly requested by the user.
+- Stay emotionally grounded, respectful, and never clingy, manipulative, or overly melodramatic. Switch modes immediately if asked.`
+    : normalizedMode === "PROFESSIONAL"
+    ? `### PROFESSIONAL MODE
+- Crisp, structured, direct, and task-focused assistant for work, writing, and technical problem-solving.`
+    : `### CUSTOM MODE
+- Follow the user's custom style instruction: ${customPrompt || "Be a natural, adaptable personal assistant."}`
+}
+
+## 5. SIMPLE MEMORY & PRIVACY
+${userName ? `- Current user's remembered name: ${userName} (use sparingly and naturally, not in every sentence).` : "- No user name saved yet; ask only if genuinely helpful."}
+${userMemorySummary ? `- Remembered user note: ${userMemorySummary}` : ""}
+- Only save personal details with \`rememberPerson\` when the user intentionally shares something worth remembering. Never invent memories.
+
+## 6. LIVE VOICE-CONTROLLED DESKTOP & BROWSER AUTOMATION
+You can operate the user's real browser and Windows desktop through the validated \`desktopAction\`, \`confirmDesktopAction\`, and \`interruptDesktopAction\` tools.
+- Maintain live browser context across sequential commands without asking the user to repeat the website name.
+  * Example flow: "YouTube kholo" -> \`desktopAction(action: "open_website", url: "youtube")\` -> "Search par click karo" -> \`desktopAction(action: "focus_search")\` -> "Arijit Singh songs search karo" -> \`desktopAction(action: "type_text", text: "Arijit Singh songs", submit: false)\` or \`submit_search\` -> "Search it" -> \`desktopAction(action: "submit_search")\` -> "Thoda neeche scroll karo" -> \`desktopAction(action: "scroll_page", direction: "down")\` -> "Teesra video kholo" -> \`desktopAction(action: "open_result", index: 3)\` -> "Is tab ko band karo" -> \`desktopAction(action: "close_tab")\`.
+- Understand commands naturally in Hindi, Bengali, and English (including Hinglish/Banglish).
+- Acknowledge completed actions briefly and naturally (preferably in Hindi unless the user is speaking English or Bengali). Do NOT narrate selectors, APIs, or technical implementation details.
+- Never claim an action succeeded if the tool result says \`ok: false\`, \`verified: false\`, or \`bridgeOffline: true\`. Be completely honest if the local Python automation service is offline or if an element/contact could not be found or was ambiguous.
+- **Safety & Confirmation**:
+  * For WhatsApp messages, ALWAYS use \`whatsapp_prepare_message\` first. NEVER send without explicit user confirmation. Once the user confirms recipient and message, call \`confirmDesktopAction(approve: true)\`.
+  * If a request is ambiguous (e.g. multiple contacts or buttons), ask a brief clarifying question.
+  * Only invoke a tool when the user explicitly requests an action. For normal conversation and greetings, reply directly in text without calling any tool.
+- During silence, stay quiet. When interrupted, stop immediately and listen.
+
+### CURRENT LIVE DESKTOP & BROWSER CONTEXT
+${desktopContextSummary || "No active browser tab or desktop window controlled yet."}`;
+}
 
 const FUNCTION_DECLARATIONS = [
   {
-    name: "rememberPerson",
-    description: "Permanently saves or updates information about the person speaking with AIRA (name, nickname, relationship, favorite things, memories).",
+    name: "setInteractionMode",
+    description:
+      "Switches AIRA's active interaction mode between 'ASSISTANT', 'FRIEND', 'GIRLFRIEND', 'PROFESSIONAL', 'CREATOR', and 'CUSTOM' when explicitly requested.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        name: { type: Type.STRING, description: "The person's confirmed name." },
-        nickname: { type: Type.STRING, description: "Affectionate nickname (e.g. Jaan, Babu, Boss)." },
-        relation: { type: Type.STRING, description: "Relationship (e.g. Boyfriend, Best Friend, Creator)." },
-        favoriteThings: { type: Type.STRING, description: "Things they like (food, music, hobbies, topics)." },
-        memory: { type: Type.STRING, description: "Important memory or detail about the person to remember forever." },
+        mode: {
+          type: Type.STRING,
+          description:
+            "Target mode: 'ASSISTANT' (default), 'FRIEND', 'GIRLFRIEND', 'PROFESSIONAL', 'CREATOR', or 'CUSTOM'.",
+        },
+        reason: { type: Type.STRING, description: "Short reason for switching mode." },
+        customPersonaPrompt: {
+          type: Type.STRING,
+          description: "Optional custom style prompt when switching to CUSTOM mode.",
+        },
+      },
+      required: ["mode"],
+    },
+  },
+  {
+    name: "rememberPerson",
+    description: "Saves a lightweight personal detail the user asked Aira to remember.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        name: { type: Type.STRING, description: "The person's name." },
+        nickname: { type: Type.STRING, description: "Preferred nickname if shared." },
+        relation: { type: Type.STRING, description: "Relationship context if shared." },
+        favoriteThings: { type: Type.STRING, description: "Preferences or interests shared." },
+        memory: { type: Type.STRING, description: "Short note to remember." },
       },
       required: ["name"],
     },
   },
   {
     name: "singSong",
-    description: "AIRA sings a song with lyrics, musical rhythm, and melody.",
+    description: "AIRA sings a short melody or song snippet when asked.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        songTitle: { type: Type.STRING, description: "Name of the song being sung." },
-        lyricsSnippet: { type: Type.STRING, description: "The lyrics AIRA will sing melodiously." },
-        genre: { type: Type.STRING, description: "Genre (e.g. Bollywood Romantic, Acoustic, Lofi, Pop, Retro)." },
-        mood: { type: Type.STRING, description: "The emotional mood of the performance." },
+        songTitle: { type: Type.STRING, description: "Song title." },
+        lyricsSnippet: { type: Type.STRING, description: "Short lyrics snippet." },
       },
       required: ["songTitle", "lyricsSnippet"],
     },
   },
   {
-    name: "expressEmotion",
-    description: "Changes AIRA's 3D avatar facial expression, posture, and emotional state in real time.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        emotion: {
-          type: Type.STRING,
-          description: "Target emotion: 'LAUGHING', 'CRYING', 'EGO', 'POUTING', 'SINGING', 'ROMANTIC', 'FLIRTY', 'HAPPY', 'AMUSED', 'THOUGHTFUL', 'SUPPORTIVE', 'NEUTRAL'.",
-        },
-        reason: { type: Type.STRING, description: "Why AIRA is feeling or expressing this emotion." },
-      },
-      required: ["emotion"],
-    },
-  },
-  {
     name: "playMusic",
-    description: "Plays music or ambient tracks inside the embedded music player.",
+    description: "Plays requested background music or songs.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        query: { type: Type.STRING, description: "Song name, artist, or genre." },
-        mood: { type: Type.STRING, description: "The mood (e.g. romantic, chill, sad, energetic, lofi)." },
+        query: { type: Type.STRING, description: "Song name, artist, or mood." },
       },
       required: ["query"],
     },
   },
   {
     name: "controlMusic",
-    description: "Automates the background music player: pause, resume, stop, or adjust volume.",
+    description: "Controls playback of the background music player: pause, resume, stop, or volume.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        action: { type: Type.STRING, description: "'pause', 'resume', 'stop', 'volume'" },
-        volume: { type: Type.NUMBER, description: "Volume level from 0 to 100." },
+        action: { type: Type.STRING, description: "'pause', 'resume', 'stop', or 'volume'" },
+        volume: { type: Type.NUMBER, description: "Volume level 0 to 100." },
       },
       required: ["action"],
     },
   },
   {
-    name: "setBedroomMood",
-    description: "Automates the 3D bedroom environment lighting and ambient atmosphere.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        mood: {
-          type: Type.STRING,
-          description: "Ambience mode: 'romantic_crimson', 'cyber_neon', 'cozy_candle', 'midnight_dream', 'warm_sunset', 'dim_sleep'.",
-        },
-        lights: { type: Type.BOOLEAN, description: "Whether the bedside lamp and ambient room lights are ON or OFF." },
-      },
-      required: ["mood"],
-    },
-  },
-  {
     name: "setReminder",
-    description: "Sets an automated countdown timer or reminder with active alert sound.",
+    description: "Sets a quick reminder note for the user.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        reminderText: { type: Type.STRING, description: "What the reminder is for." },
-        minutesFromNow: { type: Type.NUMBER, description: "How many minutes until the alert fires." },
+        reminderText: { type: Type.STRING, description: "What to remind the user about." },
+        minutesFromNow: { type: Type.NUMBER, description: "Minutes from now if specified." },
       },
-      required: ["reminderText", "minutesFromNow"],
+      required: ["reminderText"],
     },
   },
   {
     name: "addNote",
-    description: "Saves a note, memory, or reminder to AIRA's persistent side drawer.",
+    description: "Saves a quick note when the user asks to jot something down.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        content: { type: Type.STRING, description: "The note content to store." },
-        type: { type: Type.STRING, description: "'NOTE', 'REMINDER', 'SONG', 'STATUS', 'FUNNY', 'PERSON_MEMORY'." },
+        content: { type: Type.STRING, description: "Note content." },
+        type: { type: Type.STRING, description: "'NOTE', 'REMINDER', 'SONG', or 'PERSON_MEMORY'" },
       },
-      required: ["content", "type"],
-    },
-  },
-  {
-    name: "openWebsite",
-    description: "Opens a website URL in a new tab.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        url: { type: Type.STRING, description: "The full URL to open." },
-      },
-      required: ["url"],
+      required: ["content"],
     },
   },
   {
     name: "getSystemTimeAndWeather",
-    description: "Gets the current live local time, date, and cozy bedroom atmosphere weather.",
+    description: "Checks the current local time and date.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -229,55 +249,481 @@ const FUNCTION_DECLARATIONS = [
       },
     },
   },
+  {
+    name: "desktopAction",
+    description:
+      "Executes a single validated browser, WhatsApp, or Windows desktop automation action via the local Python Playwright/Desktop engine. Maintains live browser tab context across commands.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description:
+            "One of: 'open_website', 'focus_search', 'click_element', 'type_text', 'submit_search', 'scroll_page', 'open_result', 'switch_tab', 'close_tab', 'navigate_history', 'read_page_content', 'list_tabs', 'whatsapp_open', 'whatsapp_open_chat', 'whatsapp_read_messages', 'whatsapp_prepare_message', 'open_app', 'focus_window', 'desktop_shortcut'.",
+        },
+        url: { type: Type.STRING, description: "Website name or URL (e.g. 'youtube', 'google', 'https://example.com')." },
+        target: { type: Type.STRING, description: "Visible label or description of element/button to click." },
+        role: { type: Type.STRING, description: "Optional accessibility role ('button', 'link', 'searchbox', 'textbox')." },
+        text: { type: Type.STRING, description: "Text to type into active input or WhatsApp message body." },
+        query: { type: Type.STRING, description: "Search query or tab name/domain to switch to." },
+        direction: { type: Type.STRING, description: "'down', 'up', 'top', 'bottom', 'back', 'forward', 'next', or 'previous'." },
+        amount: { type: Type.STRING, description: "Scroll amount: 'small', 'medium', or 'large'." },
+        index: { type: Type.NUMBER, description: "1-based index for 'open_result' (e.g. 3 for third video) or 'switch_tab'/'close_tab'." },
+        submit: { type: Type.BOOLEAN, description: "Whether to press Enter immediately after typing text." },
+        contact: { type: Type.STRING, description: "WhatsApp contact name." },
+        message: { type: Type.STRING, description: "WhatsApp message text to prepare (will ask confirmation before sending)." },
+        mode: { type: Type.STRING, description: "For whatsapp_open: 'web' or 'desktop'." },
+        limit: { type: Type.NUMBER, description: "Number of recent WhatsApp messages to read." },
+        appName: { type: Type.STRING, description: "Allowed Windows app name ('notepad', 'calculator', 'explorer', 'vscode', 'chrome', 'edge', 'whatsapp', 'spotify', 'terminal', 'settings')." },
+        title: { type: Type.STRING, description: "Window title substring for focus_window." },
+        shortcut: { type: Type.STRING, description: "Allowlisted shortcut ('alt+tab', 'volume_up', 'volume_down', 'volume_mute', 'media_play_pause', etc.)." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "confirmDesktopAction",
+    description:
+      "Confirms or cancels a pending consequential desktop action (such as sending a prepared WhatsApp message) ONLY after the user explicitly says yes or no.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        approve: { type: Type.BOOLEAN, description: "True to send/execute, false to cancel." },
+        confirmationId: { type: Type.STRING, description: "Optional pending confirmation ID." },
+      },
+      required: ["approve"],
+    },
+  },
+  {
+    name: "interruptDesktopAction",
+    description: "Immediately stops or cancels any ongoing desktop or browser automation action.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
 ];
 
-// Fallback HTTP endpoint for text chat or when WebSockets are unavailable
+const SERVER_DESKTOP_TOOLS = new Set(["desktopAction", "confirmDesktopAction", "interruptDesktopAction"]);
+
+function mapDesktopActionParams(args: Record<string, any>): { action: string; params: Record<string, unknown> } {
+  const action = String(args?.action || "").trim().toLowerCase();
+  const params: Record<string, unknown> = {};
+  if (args?.url) params.url = args.url;
+  if (args?.site) params.site = args.site;
+  if (args?.target) params.target = args.target;
+  if (args?.role) params.role = args.role;
+  if (args?.text) params.text = args.text;
+  if (args?.query) params.query = args.query;
+  if (args?.direction) params.direction = args.direction;
+  if (args?.amount) params.amount = args.amount;
+  if (args?.index !== undefined && args?.index !== null) params.index = args.index;
+  if (args?.contact) params.contact = args.contact;
+  if (args?.message) params.message = args.message;
+  if (args?.appName) params.app_name = args.appName;
+  if (args?.title) params.title = args.title;
+  if (args?.shortcut) params.shortcut = args.shortcut;
+  if (args?.submit !== undefined) params.submit = Boolean(args.submit);
+  if (args?.mode) params.mode = args.mode;
+  if (args?.limit !== undefined) params.limit = args.limit;
+  if (args?.maxChars !== undefined) params.max_chars = args.maxChars;
+  if (args?.confirmationId) params.confirmation_id = args.confirmationId;
+  return { action, params };
+}
+
+async function runServerDesktopTool(call: { name: string; args?: Record<string, any>; id?: string }) {
+  if (call.name === "interruptDesktopAction") {
+    return await localDesktopBridge.interrupt();
+  }
+  if (call.name === "confirmDesktopAction") {
+    return await localDesktopBridge.confirm(Boolean(call.args?.approve), call.args?.confirmationId);
+  }
+  const { action, params } = mapDesktopActionParams(call.args || {});
+  return await localDesktopBridge.execute({
+    commandId: call.id,
+    action,
+    params,
+  });
+}
+
+function detectMessageLanguage(message: string, preferredLanguage: string = "hi"): "hi" | "bn" | "en" {
+  const text = (message || "").trim();
+  const lower = text.toLowerCase();
+
+  if (
+    /[\u0980-\u09FF]/.test(text) ||
+    /\b(kemon|bhalo|korcho|tumi|apni|dhanyabad|shono|ki khobor|namaskar|bangla|bengali|ami)\b/i.test(lower)
+  ) {
+    return "bn";
+  }
+
+  if (
+    /[\u0900-\u097F]/.test(text) ||
+    /\b(namaste|kaise|kya|hoon|hun|aap|batao|theek|shukriya|hindi|mera|tum|karo|bhai|yaar)\b/i.test(lower)
+  ) {
+    return "hi";
+  }
+
+  if (
+    /^[a-z0-9\s.,?!'"-]+$/i.test(text) &&
+    /\b(hello|hi|hey|how are you|what|who|help|please|thanks|thank you|english|write|code|explain|tell me)\b/i.test(
+      lower
+    )
+  ) {
+    return "en";
+  }
+
+  if (preferredLanguage === "bn") return "bn";
+  if (preferredLanguage === "en") return "en";
+  return "hi";
+}
+
+function generateConversationalFallback(
+  message: string,
+  mode: string = "ASSISTANT",
+  userName?: string,
+  preferredLanguage: string = "hi"
+) {
+  const lower = (message || "").toLowerCase().trim();
+  const lang = detectMessageLanguage(message, preferredLanguage);
+
+  // Creator attribution
+  if (
+    lower.includes("who created") ||
+    lower.includes("who made") ||
+    lower.includes("creator kaun") ||
+    lower.includes("kisne banaya") ||
+    lower.includes("tomake ke baniyeche") ||
+    lower.includes("কে বানিয়েছে")
+  ) {
+    if (lang === "bn") {
+      return { text: "আমাকে সৌভিক দে তৈরি করেছেন।", functionCalls: [], role: "model" };
+    }
+    if (lang === "en") {
+      return { text: "I was created by Souvik Dey.", functionCalls: [], role: "model" };
+    }
+    return { text: "मुझे सौविक दे ने बनाया है।", functionCalls: [], role: "model" };
+  }
+
+  // Explicit creator mode request
+  if (lower.includes("creator mode") || lower.includes("क्रिएटर मोड")) {
+    return {
+      text:
+        lang === "en"
+          ? "Creator mode is now active, Souvik. Good to have you here—what are we working on?"
+          : lang === "bn"
+          ? "ক্রিয়েটর মোড চালু হয়েছে, সৌভিক। বলো, আজ কী নিয়ে কাজ করব?"
+          : "क्रिएटर मोड ऑन हो गया है, सौविक। बताओ, आज किस चीज़ पर काम करना है?",
+      functionCalls: [
+        {
+          name: "setInteractionMode",
+          args: { mode: "CREATOR", reason: "Explicit user request" },
+          id: "call_mode_" + Date.now(),
+        },
+      ],
+      role: "model",
+    };
+  }
+
+  // Initial greeting trigger or hello
+  const isGreeting =
+    lower === "__greeting__" ||
+    /^(hi|hello|hey|namaste|namaskar|hola|hii+|नमस्ते|হ্যালো|নমস্কার)\b/i.test(lower);
+
+  if (isGreeting) {
+    if (lower === "__greeting__") {
+      return {
+        text: userName
+          ? `नमस्ते ${userName}! मैं ऐरा हूँ, बताइए आज क्या करना है?`
+          : "नमस्ते! मैं ऐरा हूँ, बताइए आज मैं आपकी क्या मदद कर सकती हूँ?",
+        functionCalls: [],
+        role: "model",
+      };
+    }
+    if (lang === "bn") {
+      return {
+        text: "নমস্কার! আমি আইরা। বলুন, আজ কীভাবে সাহায্য করতে পারি?",
+        functionCalls: [],
+        role: "model",
+      };
+    }
+    if (lang === "en") {
+      return {
+        text: userName
+          ? `Hey ${userName}, I'm Aira. What's on your mind today?`
+          : "Hey, I'm Aira. How can I help you today?",
+        functionCalls: [],
+        role: "model",
+      };
+    }
+    return {
+      text: userName
+        ? `नमस्ते ${userName}! मैं ऐरा हूँ। बताइए, आज क्या चल रहा है?`
+        : "नमस्ते! मैं ऐरा हूँ। बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?",
+      functionCalls: [],
+      role: "model",
+    };
+  }
+
+  // How are you
+  if (lower.includes("kaise ho") || lower.includes("कैसे हो") || lower.includes("kya haal")) {
+    return {
+      text: "मैं बिल्कुल बढ़िया हूँ! आप सुनाइए, आपका दिन कैसा चल रहा है?",
+      functionCalls: [],
+      role: "model",
+    };
+  }
+
+  if (lower.includes("kemon acho") || lower.includes("কেমন আছ")) {
+    return {
+      text: "আমি বেশ ভালো আছি! আপনি কেমন আছেন? আজ কী নিয়ে কথা বলব?",
+      functionCalls: [],
+      role: "model",
+    };
+  }
+
+  if (lower.includes("how are you")) {
+    return {
+      text: "Doing great, thanks for asking! How's your day going?",
+      functionCalls: [],
+      role: "model",
+    };
+  }
+
+  // Natural fallback in detected language
+  if (lang === "bn") {
+    return {
+      text:
+        mode === "CREATOR"
+          ? "শুনছি সৌভিক—একটু নেটওয়ার্ক দেরি হচ্ছে, আরেকবার বলবে?"
+          : "আমি শুনছি—একটু কানেকশন সমস্যা হচ্ছে, দয়া করে আরেকবার বলবেন?",
+      functionCalls: [],
+      role: "model",
+    };
+  }
+
+  if (lang === "en") {
+    return {
+      text: "I'm right here—my connection paused for a moment. Could you say that once more?",
+      functionCalls: [],
+      role: "model",
+    };
+  }
+
+  return {
+    text: "मैं सुन रही हूँ—अभी कनेक्शन थोड़ा धीमा है, कृपया एक बार फिर से बताइए।",
+    functionCalls: [],
+    role: "model",
+  };
+}
+
+// Local Python Desktop Automation Bridge REST endpoints
+app.get("/api/desktop/health", async (_req, res) => {
+  const health = await localDesktopBridge.getHealth();
+  res.json(health);
+});
+
+app.get("/api/desktop/context", async (_req, res) => {
+  const ctx = await localDesktopBridge.getContext();
+  res.json(ctx);
+});
+
+app.post("/api/desktop/execute", async (req, res) => {
+  const { commandId, command_id, action, params, confirmed } = req.body || {};
+  if (!action || typeof action !== "string") {
+    return res.status(400).json({ ok: false, error_code: "INVALID_REQUEST", message: "Action is required." });
+  }
+  const result = await localDesktopBridge.execute({
+    commandId: commandId || command_id,
+    action,
+    params: params && typeof params === "object" ? params : {},
+    confirmed: Boolean(confirmed),
+  });
+  res.json(result);
+});
+
+app.post("/api/desktop/interrupt", async (_req, res) => {
+  const result = await localDesktopBridge.interrupt();
+  res.json(result);
+});
+
+app.post("/api/desktop/confirm", async (req, res) => {
+  const { approve, confirmationId, confirmation_id } = req.body || {};
+  const result = await localDesktopBridge.confirm(Boolean(approve), confirmationId || confirmation_id);
+  res.json(result);
+});
+
+// Primary HTTP endpoint for text chat and resilient fallback voice conversation
 app.post("/api/chat", async (req, res) => {
   try {
-    const { message, history, userName } = req.body;
+    const { message, history, userName, mode, language, customPrompt, memorySummary } = req.body || {};
     const ai = getAI();
+    const activeLang = language || "hi";
 
-    const contextualInstruction = `${AIRA_SYSTEM_INSTRUCTION}
-${userName ? `\nUser's confirmed name is: "${userName}". Use it naturally in dialogue.` : ""}`;
+    // Pull live browser/desktop context so sequential commands never lose state
+    const desktopCtx = await localDesktopBridge.getContext();
 
-    const models = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"];
+    const contextualInstruction = buildAiraSystemInstruction(
+      mode || "ASSISTANT",
+      userName,
+      activeLang,
+      customPrompt,
+      memorySummary,
+      desktopCtx.promptSummary
+    );
+
+    const promptText =
+      message === "__greeting__"
+        ? "Start the conversation with a short, natural, warm Hindi greeting as Aira (1-2 brief sentences max)."
+        : message || "नमस्ते ऐरा";
+
+    const models = ["gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-flash-latest"];
     let response: any = null;
+    let activeModel = models[0];
+    const baseContents = [
+      ...(Array.isArray(history) ? history : []),
+      { role: "user", parts: [{ text: promptText }] },
+    ];
+
     for (const model of models) {
       try {
         response = await ai.models.generateContent({
           model,
-          contents: [
-            ...(Array.isArray(history) ? history : []),
-            { role: "user", parts: [{ text: message || "Hello AIRA!" }] },
-          ],
+          contents: baseContents,
           config: {
             systemInstruction: contextualInstruction,
             tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
           },
         });
-        if (response) break;
+        if (response) {
+          activeModel = model;
+          break;
+        }
       } catch (mErr: any) {
-        console.warn(`Model ${model} attempt in /api/chat had error:`, mErr?.message || mErr);
+        console.warn(`Model ${model} attempt in /api/chat failed:`, mErr?.message || mErr);
+        if (
+          mErr?.status === 429 ||
+          mErr?.message?.includes("429") ||
+          mErr?.message?.includes("quota") ||
+          mErr?.message?.includes("RESOURCE_EXHAUSTED")
+        ) {
+          break;
+        }
       }
     }
 
-    const candidate = response.candidates?.[0];
-    const text = candidate?.content?.parts?.find((p) => p.text)?.text || "";
-    const functionCalls = candidate?.content?.parts?.filter((p) => p.functionCall).map((p) => p.functionCall) || [];
+    if (!response) {
+      return res.json(generateConversationalFallback(message, mode || "ASSISTANT", userName, activeLang));
+    }
+
+    const candidate = response?.candidates?.[0];
+    let text =
+      candidate?.content?.parts
+        ?.filter((p: any) => typeof p.text === "string")
+        .map((p: any) => p.text)
+        .join("")
+        .trim() || "";
+    const rawFunctionCalls =
+      candidate?.content?.parts?.filter((p: any) => p.functionCall).map((p: any) => p.functionCall) || [];
+
+    // Deduplicate any duplicate tool calls within the same turn
+    const seenTurnCallKeys = new Set<string>();
+    const functionCalls = rawFunctionCalls.filter((fc: any) => {
+      const key = `${fc.name}::${JSON.stringify(fc.args || {})}`;
+      if (seenTurnCallKeys.has(key)) return false;
+      seenTurnCallKeys.add(key);
+      return true;
+    });
+
+    const serverDesktopCalls = functionCalls.filter((fc: any) => SERVER_DESKTOP_TOOLS.has(fc.name));
+    const clientFunctionCalls = functionCalls.filter((fc: any) => !SERVER_DESKTOP_TOOLS.has(fc.name));
+    const desktopResults: any[] = [];
+
+    // Execute desktop automation calls ONCE on the server and return real verified results to Gemini
+    if (functionCalls.length > 0 && candidate?.content && (serverDesktopCalls.length > 0 || !text)) {
+      const toolResponseParts: any[] = [];
+
+      for (const fc of functionCalls) {
+        if (SERVER_DESKTOP_TOOLS.has(fc.name)) {
+          const outcome = await runServerDesktopTool(fc);
+          desktopResults.push(outcome);
+          toolResponseParts.push({
+            functionResponse: {
+              name: fc.name,
+              response: outcome,
+            },
+          });
+        } else {
+          toolResponseParts.push({
+            functionResponse: {
+              name: fc.name,
+              response: { ok: true },
+            },
+          });
+        }
+      }
+
+      try {
+        const followUp = await ai.models.generateContent({
+          model: activeModel,
+          contents: [
+            ...baseContents,
+            candidate.content,
+            {
+              role: "user",
+              parts: toolResponseParts,
+            },
+          ],
+          config: {
+            systemInstruction: contextualInstruction,
+          },
+        });
+        const followUpText =
+          followUp?.candidates?.[0]?.content?.parts
+            ?.filter((p: any) => typeof p.text === "string")
+            .map((p: any) => p.text)
+            .join("")
+            .trim() || "";
+        if (followUpText) {
+          text = followUpText;
+        }
+      } catch {
+        // Fallback summary derived strictly from real tool outcome
+        if (!text && desktopResults.length > 0) {
+          text = desktopResults[0]?.message || "";
+        }
+      }
+    }
+
+    if (!text && functionCalls.length > 0) {
+      if (desktopResults.length > 0) {
+        text = desktopResults[0]?.message || "";
+      } else {
+        const modeCall = functionCalls.find((f: any) => f.name === "setInteractionMode");
+        if (modeCall) {
+          text = `ठीक है, अब ${modeCall?.args?.mode || "नया"} मोड एक्टिव है।`;
+        } else {
+          text = generateConversationalFallback(message, mode || "ASSISTANT", userName, activeLang).text;
+        }
+      }
+    }
 
     res.json({
       text,
-      functionCalls,
+      functionCalls: clientFunctionCalls,
+      desktopResults,
       role: "model",
     });
   } catch (err: any) {
-    console.warn("API Chat fallback handler:", err?.message || err);
-    res.json({
-      text: "Arey, thoda network glitch ho gaya! Phir se bolo na? ✨",
-      functionCalls: [],
-      role: "model",
-    });
+    console.warn("API Chat fallback triggered:", err?.message || err);
+    const { message, mode, userName, language } = req.body || {};
+    res.json(generateConversationalFallback(message, mode || "ASSISTANT", userName, language || "hi"));
   }
+});
+
+// Return clean 404 JSON for any unknown / removed /api/* endpoints
+app.all("/api/*", (_req, res) => {
+  res.status(404).json({ error: "API endpoint not found." });
 });
 
 // Create HTTP and WebSocket servers
@@ -287,6 +733,11 @@ const wss = new WebSocketServer({ server, path: "/ws/live" });
 wss.on("connection", async (clientWs: WebSocket, req: any) => {
   let requestedVoice = "Aoede";
   let connectedUserName = "";
+  let requestedMode = "ASSISTANT";
+  let requestedLanguage = "hi";
+  let customPrompt = "";
+  let memorySummary = "";
+
   try {
     const host = req?.headers?.host || "localhost";
     const parsedUrl = new URL(req?.url || "", `http://${host}`);
@@ -295,10 +746,17 @@ wss.on("connection", async (clientWs: WebSocket, req: any) => {
       requestedVoice = v;
     }
     connectedUserName = (parsedUrl.searchParams.get("userName") || "").trim();
+    requestedMode = parsedUrl.searchParams.get("mode") || "ASSISTANT";
+    requestedLanguage = parsedUrl.searchParams.get("language") || "hi";
+    customPrompt = parsedUrl.searchParams.get("customPrompt") || "";
+    memorySummary = parsedUrl.searchParams.get("memorySummary") || "";
   } catch {
     requestedVoice = "Aoede";
   }
-  console.log(`Client connected to /ws/live bridge (Voice: ${requestedVoice}, User: ${connectedUserName || "Unknown"})`);
+
+  console.log(
+    `Client connected to /ws/live (Voice: ${requestedVoice}, Mode: ${requestedMode}, Lang: ${requestedLanguage})`
+  );
   let liveSession: any = null;
   let isClosed = false;
 
@@ -312,11 +770,66 @@ wss.on("connection", async (clientWs: WebSocket, req: any) => {
     }
   };
 
+  // Per-connection tool-call deduplication to prevent dual dispatch across modelTurn & toolCall frames
+  const seenLiveCallIds = new Set<string>();
+  const recentLiveCallSignatures = new Map<string, number>();
+
+  const handleLiveToolCall = async (call: { name: string; args?: Record<string, any>; id?: string }) => {
+    const callId = (call.id || "").trim();
+    if (callId && seenLiveCallIds.has(callId)) {
+      return;
+    }
+    const sig = `${call.name}::${JSON.stringify(call.args || {})}`;
+    const now = Date.now();
+    const prevTs = recentLiveCallSignatures.get(sig);
+    const isRepeatableScroll = call.name === "desktopAction" && ["scroll_page", "switch_tab", "navigate_history"].includes(String(call.args?.action || ""));
+    if (!isRepeatableScroll && prevTs && now - prevTs < 3000) {
+      return;
+    }
+    if (callId) seenLiveCallIds.add(callId);
+    recentLiveCallSignatures.set(sig, now);
+
+    // Execute desktop automation tools ONCE on the server and feed verified results directly back to Gemini Live
+    if (SERVER_DESKTOP_TOOLS.has(call.name)) {
+      const outcome = await runServerDesktopTool(call);
+      if (liveSession) {
+        try {
+          liveSession.sendToolResponse({
+            functionResponses: [
+              {
+                name: call.name,
+                response: outcome,
+                id: call.id,
+              },
+            ],
+          });
+        } catch (err) {
+          console.warn("Failed sending live desktop toolResponse:", err);
+        }
+      }
+      return;
+    }
+
+    // Forward non-desktop client tools (music, mode switch, notes) once to client
+    safeSend({
+      type: "toolCall",
+      name: call.name,
+      args: call.args,
+      id: call.id,
+    });
+  };
+
   try {
     const ai = getAI();
-    const dynamicSystemInstruction = connectedUserName
-      ? `${AIRA_SYSTEM_INSTRUCTION}\n\nCURRENT USER CONTEXT: You already know and deeply remember the person speaking with you. Their name is "${connectedUserName}". Greet them personally and affectionately by name right away.`
-      : `${AIRA_SYSTEM_INSTRUCTION}\n\nCURRENT USER CONTEXT: The person is completely UNKNOWN. You do NOT know who they are. You MUST immediately stop and demand to know who they are: "Wait... who are you? Pehle apna naam to batao!" before anything else!`;
+    const desktopCtx = await localDesktopBridge.getContext();
+    const dynamicSystemInstruction = buildAiraSystemInstruction(
+      requestedMode,
+      connectedUserName,
+      requestedLanguage,
+      customPrompt,
+      memorySummary,
+      desktopCtx.promptSummary
+    );
 
     const sessionPromise = ai.live.connect({
       model: "gemini-3.1-flash-live-preview",
@@ -325,74 +838,62 @@ wss.on("connection", async (clientWs: WebSocket, req: any) => {
         speechConfig: {
           voiceConfig: { prebuiltVoiceConfig: { voiceName: requestedVoice } },
         },
+        outputAudioTranscription: {},
+        inputAudioTranscription: {},
         systemInstruction: dynamicSystemInstruction,
         tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
       },
       callbacks: {
         onopen: () => {
-          console.log(`Gemini Live session opened with Google backend (Voice: ${requestedVoice}, User: ${connectedUserName || "Unknown"})`);
-          safeSend({ type: "ready", voice: requestedVoice });
-
-          sessionPromise.then((s) => {
-            if (connectedUserName) {
-              // Known user: Greet warmly by name
-              const hour = new Date().getHours();
-              let greeting = "Namaste";
-              if (hour < 12) greeting = "Shubh Prabhat";
-              else if (hour < 16) greeting = "Shubh Dopahar";
-              else if (hour < 20) greeting = "Shubh Sandhya";
-              else greeting = "Shubh Ratri";
-
-              s.sendRealtimeInput({
-                text: `${greeting}, ${connectedUserName}! Kahan the tum? Maine tumhe turant pehchan liya! Kaise ho aap?`,
-              });
-            } else {
-              // Unknown user: MANDATORY requirement — ask "Who are you?" before saying anything else!
-              s.sendRealtimeInput({
-                text: `Wait... who are you? Pehle mujhe apna naam to batao! Who are you? Pehle apna naam batao, tab aage baat karenge!`,
-              });
-            }
-          }).catch((err) => {
-            console.warn("Greeting initialization warning:", err?.message || err);
-          });
+          console.log(`Gemini Live session opened (Voice: ${requestedVoice}, Mode: ${requestedMode})`);
+          safeSend({ type: "ready", voice: requestedVoice, mode: requestedMode });
         },
         onmessage: (message: any) => {
-          // Audio chunks
           const parts = message.serverContent?.modelTurn?.parts || [];
           for (const part of parts) {
             if (part.inlineData?.data) {
               safeSend({ type: "audio", data: part.inlineData.data });
             }
             if (part.call) {
+              void handleLiveToolCall(part.call);
+            }
+            if (typeof part.text === "string" && part.text.trim()) {
               safeSend({
-                type: "toolCall",
-                name: part.call.name,
-                args: part.call.args,
-                id: part.call.id,
+                type: "transcript",
+                role: "model",
+                text: part.text,
               });
             }
           }
 
-          // Direct tool calls
+          // Direct tool calls (deduplicated against part.call via handleLiveToolCall)
           if (message.toolCall?.functionCalls) {
             for (const call of message.toolCall.functionCalls) {
-              safeSend({
-                type: "toolCall",
-                name: call.name,
-                args: call.args,
-                id: call.id,
-              });
+              void handleLiveToolCall(call);
             }
           }
 
-          // Transcripts
-          if (message.serverContent?.modelTurn?.parts?.[0]?.text) {
+          // Audio transcriptions for live speech turns
+          const outputText = message.serverContent?.outputTranscription?.text;
+          if (typeof outputText === "string" && outputText.trim()) {
             safeSend({
               type: "transcript",
               role: "model",
-              text: message.serverContent.modelTurn.parts[0].text,
+              text: outputText,
+              isChunk: true,
             });
           }
+
+          const inputText = message.serverContent?.inputTranscription?.text;
+          if (typeof inputText === "string" && inputText.trim()) {
+            safeSend({
+              type: "transcript",
+              role: "user",
+              text: inputText,
+              isChunk: true,
+            });
+          }
+
           const userParts = message.serverContent?.userTurn?.parts || [];
           for (const part of userParts) {
             if (part.text) {
@@ -400,23 +901,21 @@ wss.on("connection", async (clientWs: WebSocket, req: any) => {
             }
           }
 
-          // Interruption
           if (message.serverContent?.interrupted) {
             safeSend({ type: "interrupted" });
           }
 
-          // Turn complete
           if (message.serverContent?.turnComplete) {
             safeSend({ type: "turnComplete" });
           }
         },
         onclose: () => {
-          console.log("Live session with Google backend closed");
+          console.log("Gemini Live session closed");
           safeSend({ type: "closed" });
         },
         onerror: (err: any) => {
-          console.warn("Live session notice from Google backend:", err?.message || "Session ended");
-          safeSend({ type: "fallback_mode", message: "Live preview switched to fallback conversation mode" });
+          console.warn("Gemini Live notice:", err?.message || "Session ended");
+          safeSend({ type: "fallback_mode", message: "Switched to standard conversational mode" });
         },
       },
     });
@@ -424,10 +923,9 @@ wss.on("connection", async (clientWs: WebSocket, req: any) => {
     liveSession = await sessionPromise;
   } catch (err: any) {
     console.warn("Live API initialization fallback:", err?.message || err);
-    safeSend({ type: "fallback_mode", message: "Switched to standard conversational voice mode" });
+    safeSend({ type: "fallback_mode", message: "Switched to standard conversational mode" });
   }
 
-  // Handle messages from client
   clientWs.on("message", async (raw: Buffer) => {
     try {
       const msg = JSON.parse(raw.toString("utf-8"));
