@@ -16,6 +16,10 @@ from pydantic import BaseModel, Field
 
 from automation.config import AutomationConfig, load_config, verify_local_token
 from automation.engine import AutomationEngine
+from automation.integrations import IntegrationRegistry
+from automation.memory import MemoryEngine
+from automation.security import SecurityGate
+from automation.system import SystemController
 
 
 class ExecuteRequest(BaseModel):
@@ -36,6 +40,10 @@ def create_app(
 ) -> FastAPI:
     cfg = config or load_config()
     automation_engine = engine or AutomationEngine(config=cfg)
+    memory_engine = MemoryEngine()
+    security_gate = SecurityGate()
+    integration_registry = IntegrationRegistry()
+    system_controller = SystemController()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -77,6 +85,49 @@ def create_app(
     @app.get("/context", dependencies=[Depends(require_local_auth)])
     async def get_context() -> dict[str, Any]:
         return automation_engine.get_context()
+
+    @app.get("/memory/facts", dependencies=[Depends(require_local_auth)])
+    async def list_memory_facts(category: str | None = None) -> dict[str, Any]:
+        return {"ok": True, "facts": memory_engine.list_facts(category=category)}
+
+    @app.get("/memory/search", dependencies=[Depends(require_local_auth)])
+    async def search_memory(q: str, limit: int = 6) -> dict[str, Any]:
+        return {"ok": True, "results": memory_engine.search(q, limit=limit)}
+
+    @app.get("/memory/episodes", dependencies=[Depends(require_local_auth)])
+    async def list_episodes(limit: int = 10) -> dict[str, Any]:
+        return {"ok": True, "episodes": memory_engine.get_recent_episodes(limit=limit)}
+
+    @app.get("/security/status", dependencies=[Depends(require_local_auth)])
+    async def security_status() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "paused": security_gate.is_paused,
+            "pending_confirmations": [c.__dict__ for c in security_gate.list_pending()],
+        }
+
+    @app.post("/security/pause", dependencies=[Depends(require_local_auth)])
+    async def security_pause() -> dict[str, Any]:
+        security_gate.pause()
+        return {"ok": True, "paused": True}
+
+    @app.post("/security/resume", dependencies=[Depends(require_local_auth)])
+    async def security_resume() -> dict[str, Any]:
+        security_gate.resume()
+        return {"ok": True, "paused": False}
+
+    @app.get("/integrations", dependencies=[Depends(require_local_auth)])
+    async def list_integrations() -> dict[str, Any]:
+        return {"ok": True, "integrations": [i.__dict__ for i in integration_registry.list_all()]}
+
+    @app.post("/integrations/{integration_id}/toggle", dependencies=[Depends(require_local_auth)])
+    async def toggle_integration(integration_id: str, enabled: bool) -> dict[str, Any]:
+        ok = integration_registry.set_enabled(integration_id, enabled)
+        return {"ok": ok, "integration_id": integration_id, "enabled": enabled}
+
+    @app.get("/system/info", dependencies=[Depends(require_local_auth)])
+    async def system_info() -> dict[str, Any]:
+        return {"ok": True, "info": system_controller.get_system_info()}
 
     @app.post("/execute", dependencies=[Depends(require_local_auth)])
     async def execute_action(req: ExecuteRequest) -> dict[str, Any]:
