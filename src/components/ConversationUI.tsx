@@ -93,7 +93,7 @@ export const ConversationUI: React.FC<ConversationUIProps> = ({
   };
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
+    <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
       {/* TOP BAR: Only AIRA branding + availability indicator on left, Response & Settings on right */}
       <header className="flex items-center justify-between w-full max-w-5xl mx-auto">
         <div className="pointer-events-auto flex items-center gap-3">

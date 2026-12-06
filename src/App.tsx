@@ -32,6 +32,7 @@ export default function App() {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [isResponseVisible, setIsResponseVisible] = useState(true);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isMobileTasksOpen, setIsMobileTasksOpen] = useState(false);
 
   // Essential preferences (always start fresh in Assistant Mode; default spoken language: Hindi)
   const [interactionMode, setInteractionMode] = useState<InteractionMode>("ASSISTANT");
@@ -468,39 +469,66 @@ export default function App() {
         background: "radial-gradient(circle at 50% 50%, #0a0d18 0%, #04050a 60%, #020204 100%)",
       }}
     >
-      {/* EXISTING 3D VOLUMETRIC PARTICLE ORB (PRESERVED) */}
-      <ParticleOrbScene
-        state={state}
-        emotion={emotion}
-        userVolume={userVolume}
-        airaVolume={airaVolume}
-        isMicActive={isMicActive}
-        mode={interactionMode}
-      />
+      {/* THREE-REGION DESKTOP LAYOUT (LEFT: 20% TASKS, CENTRE: ORB, RIGHT: 29% CONVERSATION) */}
+      <div className="relative w-full h-full grid grid-cols-1 lg:grid-cols-[minmax(260px,20vw)_minmax(0,1fr)_minmax(360px,29vw)] gap-3 p-3">
+        {/* LEFT — TASK BOX (Desktop: top-left content-driven; Mobile: collapsible drawer) */}
+        <div className="hidden lg:flex flex-col items-start justify-start pt-12 z-20 pointer-events-none">
+          <TaskBoxPanel />
+        </div>
 
-      {/* CLEAN VOICE-FIRST OVERLAY */}
-      <ConversationUI
-        state={state}
-        mode={interactionMode}
-        isMicActive={isMicActive}
-        userVolume={userVolume}
-        messages={messages}
-        isResponseVisible={isResponseVisible}
-        onToggleResponseVisible={() => setIsResponseVisible((v) => !v)}
-        nowPlaying={nowPlaying}
-        isMusicPaused={isMusicPaused}
-        onToggleMic={handleToggleMic}
-        onInterrupt={handleInterrupt}
-        onSendMessage={handleSendMessage}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onToggleMusicPlayback={handleToggleMusicPlayback}
-        onStopMusic={handleStopMusic}
-      />
+        {/* Mobile/Tablet Task Drawer Toggle + Drawer */}
+        <div className="lg:hidden fixed top-20 left-3 z-30">
+          <button
+            type="button"
+            onClick={() => setIsMobileTasksOpen((v) => !v)}
+            className="px-3 py-1.5 rounded-xl border border-white/15 bg-black/70 backdrop-blur-xl text-xs text-white/90 shadow-lg hover:bg-white/10"
+          >
+            {isMobileTasksOpen ? "Close Tasks" : "Tasks"}
+          </button>
+          {isMobileTasksOpen && (
+            <div className="mt-2 w-[min(88vw,360px)]">
+              <TaskBoxPanel />
+            </div>
+          )}
+        </div>
 
-      {/* DESKTOP TASK BOX (20% LEFT) & CONVERSATION PANEL (80% RIGHT) */}
-      <div className="pointer-events-none fixed inset-x-3 top-14 z-20 flex flex-col md:flex-row items-start justify-between gap-3">
-        <TaskBoxPanel />
-        <DesktopConversationPanel />
+        {/* CENTRE — ORIGINAL AIRA ORB + VOICE CONTROLS */}
+        <section
+          aria-label="AIRA Orb Workspace"
+          className="relative w-full h-full min-h-[320px] overflow-hidden"
+        >
+          <ParticleOrbScene
+            state={state}
+            emotion={emotion}
+            userVolume={userVolume}
+            airaVolume={airaVolume}
+            isMicActive={isMicActive}
+            mode={interactionMode}
+          />
+
+          <ConversationUI
+            state={state}
+            mode={interactionMode}
+            isMicActive={isMicActive}
+            userVolume={userVolume}
+            messages={messages}
+            isResponseVisible={isResponseVisible}
+            onToggleResponseVisible={() => setIsResponseVisible((v) => !v)}
+            nowPlaying={nowPlaying}
+            isMusicPaused={isMusicPaused}
+            onToggleMic={handleToggleMic}
+            onInterrupt={handleInterrupt}
+            onSendMessage={handleSendMessage}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+            onToggleMusicPlayback={handleToggleMusicPlayback}
+            onStopMusic={handleStopMusic}
+          />
+        </section>
+
+        {/* RIGHT — VERTICAL CONVERSATION PANEL */}
+        <div className="h-[44dvh] lg:h-[calc(100dvh-1.5rem)] z-20 flex flex-col">
+          <DesktopConversationPanel />
+        </div>
       </div>
 
       {/* SIMPLE PREFERENCES MODAL */}

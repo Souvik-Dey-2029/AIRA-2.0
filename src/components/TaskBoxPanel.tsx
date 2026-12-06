@@ -75,7 +75,7 @@ export const TaskBoxPanel: React.FC = () => {
   return (
     <aside
       aria-label="Background Tasks"
-      className="pointer-events-auto w-[clamp(260px,20vw,384px)] max-h-[72vh] flex flex-col rounded-2xl border border-white/10 bg-black/65 backdrop-blur-xl shadow-2xl overflow-hidden text-xs text-white/90"
+      className="pointer-events-auto w-full max-h-[calc(100dvh-5rem)] lg:max-h-[72vh] flex flex-col rounded-2xl border border-white/10 bg-black/65 backdrop-blur-xl shadow-2xl overflow-hidden text-xs text-white/90"
     >
       <div className="flex items-center justify-between px-3 py-2.5 border-b border-white/10 bg-white/5">
         <div className="flex items-center gap-2 font-medium tracking-wide">
