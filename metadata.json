@@ -1,0 +1,7 @@
+{
+  "name": "AIRA AI Assistant",
+  "description": "An advanced multimodal AI voice assistant featuring a volumetric 3D particle orb, real-time turn-taking, and fluent multilingual intelligence in English, Hindi, and Bengali.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
