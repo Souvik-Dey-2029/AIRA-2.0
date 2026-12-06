@@ -11,15 +11,20 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from automation.agent.orchestrator import AgentOrchestrator, ToolRegistry, register_engine_tools
 from automation.config import AutomationConfig, load_config, verify_local_token
 from automation.engine import AutomationEngine
 from automation.integrations import IntegrationRegistry
 from automation.memory import MemoryEngine
+from automation.providers import MockLLMProvider
 from automation.security import SecurityGate
 from automation.system import SystemController
+from automation.task_manager import BackgroundTaskManager
+from automation.conversation_store import ConversationStore
 
 
 class ExecuteRequest(BaseModel):
@@ -42,6 +47,14 @@ def create_app(
     automation_engine = engine or AutomationEngine(config=cfg)
     memory_engine = MemoryEngine()
     security_gate = SecurityGate()
+    tool_registry = ToolRegistry()
+    register_engine_tools(tool_registry, automation_engine)
+    orchestrator = AgentOrchestrator(
+        provider=MockLLMProvider(),
+        registry=tool_registry,
+        memory=memory_engine,
+        security=security_gate,
+    )
     integration_registry = IntegrationRegistry()
     system_controller = SystemController()
 
@@ -81,6 +94,46 @@ def create_app(
     @app.get("/diagnostics", dependencies=[Depends(require_local_auth)])
     async def get_diagnostics() -> dict[str, Any]:
         return automation_engine.diagnostics()
+
+    @app.get("/session/diagnostics", dependencies=[Depends(require_local_auth)])
+    async def get_session_diagnostics() -> dict[str, Any]:
+        import ctypes
+        import getpass
+        import os
+
+        fg_hwnd = 0
+        fg_title = ""
+        console_session_id = None
+        proc_session_id = None
+        if os.name == "nt":
+            try:
+                fg_hwnd = int(ctypes.windll.user32.GetForegroundWindow())
+                buf = ctypes.create_unicode_buffer(256)
+                ctypes.windll.user32.GetWindowTextW(fg_hwnd, buf, 256)
+                fg_title = buf.value
+                console_session_id = int(ctypes.windll.kernel32.WTSGetActiveConsoleSessionId())
+                sid = ctypes.c_uint(0)
+                if ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid)):
+                    proc_session_id = int(sid.value)
+            except Exception:
+                pass
+        windows = automation_engine.windows.backend.list_windows()
+        notepad_wins = [
+            {"handle": w.handle, "pid": w.pid, "title": w.title}
+            for w in windows
+            if "notepad" in (w.title or "").lower() or "notepad" in (w.process_name or "").lower()
+        ]
+        return {
+            "user_identity": getpass.getuser(),
+            "pid": os.getpid(),
+            "process_session_id": proc_session_id,
+            "active_console_session_id": console_session_id,
+            "foreground_hwnd": fg_hwnd,
+            "foreground_title": fg_title,
+            "interactive_desktop_available": fg_hwnd != 0,
+            "visible_window_count": len(windows),
+            "notepad_windows": notepad_wins,
+        }
 
     @app.get("/context", dependencies=[Depends(require_local_auth)])
     async def get_context() -> dict[str, Any]:
@@ -131,25 +184,179 @@ def create_app(
 
     @app.post("/execute", dependencies=[Depends(require_local_auth)])
     async def execute_action(req: ExecuteRequest) -> dict[str, Any]:
-        result = await automation_engine.execute(
+        return await orchestrator.execute_tool(
             action=req.action,
             params=req.params,
             command_id=req.command_id,
             confirmed=req.confirmed,
         )
-        return result.to_dict()
 
     @app.post("/interrupt", dependencies=[Depends(require_local_auth)])
     async def interrupt_action() -> dict[str, Any]:
+        orchestrator.cancel()
         return automation_engine.interrupt()
 
     @app.post("/confirm", dependencies=[Depends(require_local_auth)])
-    async def confirm_action(req: ConfirmRequest) -> dict[str, Any]:
+    async def confirm_action(req: ConfirmRequest) -> Any:
         result = await automation_engine.confirm_pending(
             approve=req.approve,
             confirmation_id=req.confirmation_id,
         )
-        return result.to_dict()
+        res_dict = result.to_dict()
+        memory_engine.record_episode(
+            "agent_confirm",
+            str(res_dict.get("action") or "confirm"),
+            bool(res_dict.get("ok", False)),
+            str(res_dict.get("message", "Confirmed")),
+            error=None if res_dict.get("ok") else str(res_dict.get("error_code") or "CONFIRM_FAILED"),
+        )
+        if not res_dict.get("ok"):
+            err_code = str(res_dict.get("error_code") or "")
+            status_map = {
+                "INVALID_CONFIRMATION_ID": 400,
+                "NO_PENDING_CONFIRMATION": 404,
+                "CONFIRMATION_EXPIRED": 410,
+                "CONFIRMATION_ALREADY_USED": 409,
+                "CONFIRMATION_MISMATCH": 403,
+                "CONFIRMATION_ARGUMENT_MISMATCH": 403,
+            }
+            return JSONResponse(status_code=status_map.get(err_code, 400), content=res_dict)
+        return res_dict
+
+    # ── Background Task Manager & Conversation Store ─────────────────────────
+    task_manager = BackgroundTaskManager()
+    conversation_store = ConversationStore()
+
+    @app.get("/tasks", dependencies=[Depends(require_local_auth)])
+    async def list_tasks(status: str | None = None, limit: int = 100) -> dict[str, Any]:
+        tasks = task_manager.list_tasks(status=status, limit=limit)
+        return {"ok": True, "tasks": [t.to_dict() for t in tasks]}
+
+    @app.post("/tasks", dependencies=[Depends(require_local_auth)])
+    async def create_task(body: dict[str, Any]) -> dict[str, Any]:
+        name = str(body.get("name") or "Background Task").strip()
+        user_request = str(body.get("user_request") or name).strip()
+        task_type = str(body.get("task_type") or "online")
+        supports_pause = bool(body.get("supports_pause", False))
+        supports_cancel = bool(body.get("supports_cancel", True))
+
+        async def _default_runner(ctx: Any) -> dict[str, Any]:
+            await ctx.log(f"Executing: {user_request}")
+            await ctx.set_progress(0.25, "Initializing")
+            await ctx.check_pause_or_cancel()
+            res = await engine.execute_action(
+                action=str(body.get("action") or "get_system_info"),
+                params=dict(body.get("params") or {}),
+                confirmed=bool(body.get("confirmed", False)),
+            )
+            await ctx.set_progress(0.9, "Finalizing")
+            await ctx.check_pause_or_cancel()
+            return res.to_dict() if hasattr(res, "to_dict") else res
+
+        rec = await task_manager.create_task(
+            name=name,
+            user_request=user_request,
+            runner=_default_runner,
+            task_type=task_type,
+            supports_pause=supports_pause,
+            supports_cancel=supports_cancel,
+        )
+        return {"ok": True, "task": rec.to_dict()}
+
+    @app.get("/tasks/{task_id}", dependencies=[Depends(require_local_auth)])
+    async def get_task(task_id: str) -> Any:
+        rec = task_manager.get_task(task_id)
+        if not rec:
+            return JSONResponse(status_code=404, content={"ok": False, "error": "TASK_NOT_FOUND"})
+        return {"ok": True, "task": rec.to_dict()}
+
+    @app.post("/tasks/{task_id}/pause", dependencies=[Depends(require_local_auth)])
+    async def pause_task(task_id: str) -> Any:
+        ok, msg = await task_manager.pause_task(task_id)
+        if not ok:
+            return JSONResponse(status_code=400, content={"ok": False, "error": msg})
+        return {"ok": True, "status": msg}
+
+    @app.post("/tasks/{task_id}/resume", dependencies=[Depends(require_local_auth)])
+    async def resume_task(task_id: str) -> Any:
+        ok, msg = await task_manager.resume_task(task_id)
+        if not ok:
+            return JSONResponse(status_code=400, content={"ok": False, "error": msg})
+        return {"ok": True, "status": msg}
+
+    @app.post("/tasks/{task_id}/cancel", dependencies=[Depends(require_local_auth)])
+    async def cancel_task(task_id: str) -> Any:
+        ok, msg = await task_manager.cancel_task(task_id)
+        if not ok:
+            return JSONResponse(status_code=400, content={"ok": False, "error": msg})
+        return {"ok": True, "status": msg}
+
+    @app.post("/tasks/{task_id}/retry", dependencies=[Depends(require_local_auth)])
+    async def retry_task(task_id: str) -> Any:
+        ok, res = await task_manager.retry_task(task_id)
+        if not ok:
+            return JSONResponse(status_code=400, content={"ok": False, "error": res})
+        return {"ok": True, "task": res.to_dict()}
+
+    @app.get("/tasks/{task_id}/logs", dependencies=[Depends(require_local_auth)])
+    async def get_task_logs(task_id: str) -> Any:
+        logs = task_manager.get_task_logs(task_id)
+        if logs is None:
+            return JSONResponse(status_code=404, content={"ok": False, "error": "TASK_NOT_FOUND"})
+        return {"ok": True, "logs": logs}
+
+    @app.get("/tasks/{task_id}/output", dependencies=[Depends(require_local_auth)])
+    async def get_task_output(task_id: str) -> Any:
+        out = task_manager.get_task_output(task_id)
+        if out is None:
+            return JSONResponse(status_code=404, content={"ok": False, "error": "TASK_NOT_FOUND"})
+        return {"ok": True, **out}
+
+    @app.get("/conversations", dependencies=[Depends(require_local_auth)])
+    async def list_conversations(include_archived: bool = False) -> dict[str, Any]:
+        return {"ok": True, "sessions": conversation_store.list_sessions(include_archived=include_archived)}
+
+    @app.post("/conversations", dependencies=[Depends(require_local_auth)])
+    async def create_conversation(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        title = str((body or {}).get("title") or "New Conversation")
+        return {"ok": True, "session": conversation_store.create_session(title=title)}
+
+    @app.get("/conversations/search", dependencies=[Depends(require_local_auth)])
+    async def search_conversations(q: str = "") -> dict[str, Any]:
+        return {"ok": True, "results": conversation_store.search_messages(q)}
+
+    @app.get("/conversations/{session_id}", dependencies=[Depends(require_local_auth)])
+    async def get_conversation(session_id: str) -> Any:
+        sess = conversation_store.get_session(session_id)
+        if not sess:
+            return JSONResponse(status_code=404, content={"ok": False, "error": "SESSION_NOT_FOUND"})
+        return {"ok": True, "session": sess}
+
+    @app.post("/conversations/{session_id}/messages", dependencies=[Depends(require_local_auth)])
+    async def add_conversation_message(session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        msg = conversation_store.add_message(
+            session_id=session_id,
+            role=str(body.get("role") or "user"),
+            content=str(body.get("content") or ""),
+            task_id=body.get("task_id"),
+            tool_summary=body.get("tool_summary"),
+            error=body.get("error"),
+        )
+        return {"ok": True, "message": msg}
+
+    @app.delete("/conversations/{session_id}", dependencies=[Depends(require_local_auth)])
+    async def delete_conversation(session_id: str) -> Any:
+        ok = conversation_store.delete_session(session_id)
+        if not ok:
+            return JSONResponse(status_code=404, content={"ok": False, "error": "SESSION_NOT_FOUND"})
+        return {"ok": True}
+
+    @app.get("/conversations/{session_id}/export", dependencies=[Depends(require_local_auth)])
+    async def export_conversation(session_id: str) -> Any:
+        sess = conversation_store.export_session(session_id)
+        if not sess:
+            return JSONResponse(status_code=404, content={"ok": False, "error": "SESSION_NOT_FOUND"})
+        return {"ok": True, "export": sess}
 
     return app
 

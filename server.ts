@@ -630,19 +630,80 @@ app.post("/api/desktop/interrupt", async (_req, res) => {
 
 app.post("/api/desktop/confirm", async (req, res) => {
   const { approve, confirmationId, confirmation_id } = req.body || {};
-  const result = await localDesktopBridge.confirm(Boolean(approve), confirmationId || confirmation_id);
+  const result = (await localDesktopBridge.confirm(
+    Boolean(approve),
+    confirmationId || confirmation_id
+  )) as any;
+  if (!result.ok) {
+    res.status(result.httpStatus || 400).json(result);
+    return;
+  }
   res.json(result);
 });
 
+const proxyToAutomation = async (req: express.Request, res: express.Response, targetPath: string) => {
+  try {
+    const baseUrl = process.env.AIRA_AUTOMATION_URL || "http://127.0.0.1:8765";
+    const token = process.env.AIRA_LOCAL_TOKEN || "";
+    const qs = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers["X-Aira-Local-Token"] = token;
+    const resp = await fetch(`${baseUrl}${targetPath}${qs}`, {
+      method: req.method,
+      headers,
+      body: ["POST", "PUT", "PATCH"].includes(req.method) ? JSON.stringify(req.body || {}) : undefined,
+    });
+    const data = await resp.json().catch(() => ({ ok: false, error: "Invalid JSON from automation server" }));
+    res.status(resp.status).json(data);
+  } catch (err: any) {
+    res.status(503).json({ ok: false, error: err?.message || "Automation server unavailable" });
+  }
+};
+
+app.all("/api/tasks*", (req, res) => proxyToAutomation(req, res, req.path.replace(/^\/api/, "")));
+app.all("/api/conversations*", (req, res) => proxyToAutomation(req, res, req.path.replace(/^\/api/, "")));
+
+// Track in-flight /api/chat requests to prevent duplicate concurrent execution
+const inFlightChatRequests = new Map<string, number>();
+
 // Primary HTTP endpoint for text chat and resilient fallback voice conversation
 app.post("/api/chat", async (req, res) => {
+  const taskId = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const t0 = Date.now();
+  const trace: Array<{ step: string; ts: number; durationMs?: number; detail?: string }> = [
+    { step: "request_received", ts: t0 },
+  ];
+  let aborted = false;
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      aborted = true;
+      void localDesktopBridge.interrupt();
+    }
+  });
+
+  const { message, history, userName, mode, language, customPrompt, memorySummary } = req.body || {};
+  const dedupeKey = `${userName || "anon"}::${String(message || "").trim()}`;
+  const existingTs = inFlightChatRequests.get(dedupeKey);
+  if (message && existingTs && Date.now() - existingTs < 15_000) {
+    res.status(409).json({
+      ok: false,
+      error_code: "DUPLICATE_IN_FLIGHT",
+      message: "An identical request is already being processed.",
+      taskId,
+    });
+    return;
+  }
+  if (message) {
+    inFlightChatRequests.set(dedupeKey, t0);
+  }
+
   try {
-    const { message, history, userName, mode, language, customPrompt, memorySummary } = req.body || {};
     const ai = getAI();
     const activeLang = language || "hi";
 
     // Pull live browser/desktop context so sequential commands never lose state
     const desktopCtx = await localDesktopBridge.getContext();
+    trace.push({ step: "context_fetched", ts: Date.now(), durationMs: Date.now() - t0 });
 
     const contextualInstruction = buildAiraSystemInstruction(
       mode || "ASSISTANT",
@@ -658,76 +719,146 @@ app.post("/api/chat", async (req, res) => {
         ? "Start the conversation with a short, natural, warm Hindi greeting as Aira (1-2 brief sentences max)."
         : message || "नमस्ते ऐरा";
 
-    const models = ["gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-flash-latest"];
-    let response: any = null;
+    const models = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"];
     let activeModel = models[0];
-    const baseContents = [
+    const conversationContents: any[] = [
       ...(Array.isArray(history) ? history : []),
       { role: "user", parts: [{ text: promptText }] },
     ];
 
-    for (const model of models) {
-      try {
-        response = await ai.models.generateContent({
-          model,
-          contents: baseContents,
-          config: {
-            systemInstruction: contextualInstruction,
-            tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
-          },
-        });
-        if (response) {
-          activeModel = model;
-          break;
-        }
-      } catch (mErr: any) {
-        console.warn(`Model ${model} attempt in /api/chat failed:`, mErr?.message || mErr);
-        if (
-          mErr?.status === 429 ||
-          mErr?.message?.includes("429") ||
-          mErr?.message?.includes("quota") ||
-          mErr?.message?.includes("RESOURCE_EXHAUSTED")
-        ) {
-          break;
+    const MAX_TOOL_ROUNDS = 6;
+    const OVERALL_BUDGET_MS = 50_000;
+    const PER_ATTEMPT_MAX_MS = 18_000;
+    const desktopResults: any[] = [];
+    const failedToolCallKeys = new Set<string>();
+    let clientFunctionCalls: any[] = [];
+    let text = "";
+
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      const remainingBudgetMs = OVERALL_BUDGET_MS - (Date.now() - t0);
+      if (aborted || remainingBudgetMs <= 500) {
+        trace.push({ step: `budget_or_abort_round_${round}`, ts: Date.now() });
+        break;
+      }
+
+      const roundStart = Date.now();
+      let response: any = null;
+      const modelsToTry = round === 0 ? models : [activeModel, ...models.filter((m) => m !== activeModel)];
+      for (const model of modelsToTry) {
+        const attemptRemaining = OVERALL_BUDGET_MS - (Date.now() - t0);
+        if (aborted || attemptRemaining <= 500) break;
+        const attemptTimeoutMs = Math.min(PER_ATTEMPT_MAX_MS, attemptRemaining);
+        const attemptStart = Date.now();
+        try {
+          response = await ai.models.generateContent({
+            model,
+            contents: conversationContents,
+            config: {
+              abortSignal: AbortSignal.timeout(attemptTimeoutMs),
+              systemInstruction: contextualInstruction,
+              tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
+            },
+          });
+          if (response) {
+            activeModel = model;
+            break;
+          }
+        } catch (mErr: any) {
+          trace.push({
+            step: `gemini_fallback_round_${round}`,
+            ts: Date.now(),
+            durationMs: Date.now() - attemptStart,
+            detail: `${model}: ${String(mErr?.message || mErr).slice(0, 120)}`,
+          });
+          console.warn(`Model ${model} attempt in /api/chat (round ${round}) failed:`, mErr?.message || mErr);
+          if (
+            mErr?.status === 429 ||
+            mErr?.message?.includes("429") ||
+            mErr?.message?.includes("quota") ||
+            mErr?.message?.includes("RESOURCE_EXHAUSTED")
+          ) {
+            break;
+          }
         }
       }
-    }
 
-    if (!response) {
-      return res.json(generateConversationalFallback(message, mode || "ASSISTANT", userName, activeLang));
-    }
+      trace.push({
+        step: `gemini_round_${round}`,
+        ts: Date.now(),
+        durationMs: Date.now() - roundStart,
+        detail: activeModel,
+      });
 
-    const candidate = response?.candidates?.[0];
-    let text =
-      candidate?.content?.parts
-        ?.filter((p: any) => typeof p.text === "string")
-        .map((p: any) => p.text)
-        .join("")
-        .trim() || "";
-    const rawFunctionCalls =
-      candidate?.content?.parts?.filter((p: any) => p.functionCall).map((p: any) => p.functionCall) || [];
+      if (!response) {
+        if (round === 0) {
+          return res.json({
+            ...generateConversationalFallback(message, mode || "ASSISTANT", userName, activeLang),
+            taskId,
+            trace,
+          });
+        }
+        break;
+      }
 
-    // Deduplicate any duplicate tool calls within the same turn
-    const seenTurnCallKeys = new Set<string>();
-    const functionCalls = rawFunctionCalls.filter((fc: any) => {
-      const key = `${fc.name}::${JSON.stringify(fc.args || {})}`;
-      if (seenTurnCallKeys.has(key)) return false;
-      seenTurnCallKeys.add(key);
-      return true;
-    });
+      const candidate = response?.candidates?.[0];
+      const roundText =
+        candidate?.content?.parts
+          ?.filter((p: any) => typeof p.text === "string")
+          .map((p: any) => p.text)
+          .join("")
+          .trim() || "";
+      if (roundText) {
+        text = roundText;
+      }
 
-    const serverDesktopCalls = functionCalls.filter((fc: any) => SERVER_DESKTOP_TOOLS.has(fc.name));
-    const clientFunctionCalls = functionCalls.filter((fc: any) => !SERVER_DESKTOP_TOOLS.has(fc.name));
-    const desktopResults: any[] = [];
+      const rawFunctionCalls =
+        candidate?.content?.parts?.filter((p: any) => p.functionCall).map((p: any) => p.functionCall) || [];
 
-    // Execute desktop automation calls ONCE on the server and return real verified results to Gemini
-    if (functionCalls.length > 0 && candidate?.content && (serverDesktopCalls.length > 0 || !text)) {
+      const seenTurnCallKeys = new Set<string>();
+      const functionCalls = rawFunctionCalls.filter((fc: any) => {
+        const key = `${fc.name}::${JSON.stringify(fc.args || {})}`;
+        if (seenTurnCallKeys.has(key)) return false;
+        seenTurnCallKeys.add(key);
+        return true;
+      });
+
+      const serverDesktopCalls = functionCalls.filter((fc: any) => SERVER_DESKTOP_TOOLS.has(fc.name));
+      clientFunctionCalls = functionCalls.filter((fc: any) => !SERVER_DESKTOP_TOOLS.has(fc.name));
+
+      if (serverDesktopCalls.length === 0 || !candidate?.content) {
+        break;
+      }
+
       const toolResponseParts: any[] = [];
-
       for (const fc of functionCalls) {
+        if (aborted) break;
+        const toolStart = Date.now();
         if (SERVER_DESKTOP_TOOLS.has(fc.name)) {
           const outcome = await runServerDesktopTool(fc);
+          const callKey = `${fc.name}::${JSON.stringify(fc.args || {})}`;
+          if (failedToolCallKeys.has(callKey)) {
+            const repeatedOutcome = {
+              ok: false,
+              verified: false,
+              error_code: "REPEATED_TOOL_FAILURE",
+              message: `Stopped repeating failed tool call '${fc.args?.action || fc.name}'.`,
+            };
+            desktopResults.push(repeatedOutcome);
+            toolResponseParts.push({
+              functionResponse: { name: fc.name, response: repeatedOutcome },
+            });
+            continue;
+          }
           desktopResults.push(outcome);
+          if (!outcome?.ok) {
+            failedToolCallKeys.add(callKey);
+          }
+          trace.push({
+            step: `tool_${fc.name}`,
+            ts: Date.now(),
+            durationMs: Date.now() - toolStart,
+            detail: `${fc.args?.action || fc.name}: ok=${outcome?.ok}`,
+          });
           toolResponseParts.push({
             functionResponse: {
               name: fc.name,
@@ -744,61 +875,41 @@ app.post("/api/chat", async (req, res) => {
         }
       }
 
-      try {
-        const followUp = await ai.models.generateContent({
-          model: activeModel,
-          contents: [
-            ...baseContents,
-            candidate.content,
-            {
-              role: "user",
-              parts: toolResponseParts,
-            },
-          ],
-          config: {
-            systemInstruction: contextualInstruction,
-          },
-        });
-        const followUpText =
-          followUp?.candidates?.[0]?.content?.parts
-            ?.filter((p: any) => typeof p.text === "string")
-            .map((p: any) => p.text)
-            .join("")
-            .trim() || "";
-        if (followUpText) {
-          text = followUpText;
-        }
-      } catch {
-        // Fallback summary derived strictly from real tool outcome
-        if (!text && desktopResults.length > 0) {
-          text = desktopResults[0]?.message || "";
-        }
-      }
+      conversationContents.push(candidate.content, {
+        role: "user",
+        parts: toolResponseParts,
+      });
     }
 
-    if (!text && functionCalls.length > 0) {
-      if (desktopResults.length > 0) {
-        text = desktopResults[0]?.message || "";
+    if (!text && desktopResults.length > 0) {
+      text = desktopResults[desktopResults.length - 1]?.message || "";
+    } else if (!text && clientFunctionCalls.length > 0) {
+      const modeCall = clientFunctionCalls.find((f: any) => f.name === "setInteractionMode");
+      if (modeCall) {
+        text = `ठीक है, अब ${modeCall?.args?.mode || "नया"} मोड एक्टिव है।`;
       } else {
-        const modeCall = functionCalls.find((f: any) => f.name === "setInteractionMode");
-        if (modeCall) {
-          text = `ठीक है, अब ${modeCall?.args?.mode || "नया"} मोड एक्टिव है।`;
-        } else {
-          text = generateConversationalFallback(message, mode || "ASSISTANT", userName, activeLang).text;
-        }
+        text = generateConversationalFallback(message, mode || "ASSISTANT", userName, activeLang).text;
       }
     }
 
+    trace.push({ step: "response_ready", ts: Date.now(), durationMs: Date.now() - t0 });
     res.json({
       text,
       functionCalls: clientFunctionCalls,
       desktopResults,
+      taskId,
+      trace,
       role: "model",
     });
   } catch (err: any) {
     console.warn("API Chat fallback triggered:", err?.message || err);
-    const { message, mode, userName, language } = req.body || {};
-    res.json(generateConversationalFallback(message, mode || "ASSISTANT", userName, language || "hi"));
+    res.json({
+      ...generateConversationalFallback(message, mode || "ASSISTANT", userName, language || "hi"),
+      taskId,
+      trace,
+    });
+  } finally {
+    inFlightChatRequests.delete(dedupeKey);
   }
 });
 

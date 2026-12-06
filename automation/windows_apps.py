@@ -72,6 +72,7 @@ class WindowInfo:
     state: str  # normal | minimized | maximized
     is_active: bool = False
     backend: str = "uia"
+    is_hung: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +83,7 @@ class WindowInfo:
             "state": self.state,
             "is_active": self.is_active,
             "backend": self.backend,
+            "is_hung": self.is_hung,
         }
 
 
@@ -262,7 +264,15 @@ class WindowsSystemBackend:
             return False, f"Native Windows launch for '{app.name}' requires running on Windows."
         try:
             if app.launch_kind == "aumid":
-                subprocess.Popen(["explorer.exe", app.launch_target], shell=False)
+                low_name = app.name.lower().strip()
+                if low_name == "notepad":
+                    subprocess.Popen(["notepad.exe"], shell=False)
+                elif low_name == "calculator":
+                    subprocess.Popen(["calc.exe"], shell=False)
+                elif hasattr(os, "startfile"):
+                    os.startfile(app.launch_target)  # type: ignore[attr-defined]
+                else:
+                    subprocess.Popen(["explorer.exe", app.launch_target], shell=False)
             elif app.launch_kind in {"shortcut", "protocol"} and hasattr(os, "startfile"):
                 os.startfile(app.launch_target)  # type: ignore[attr-defined]
             else:
@@ -318,18 +328,114 @@ class WindowsSystemBackend:
             return []
         return results
 
+    def _query_win32_enum(self) -> list[tuple[Any, WindowInfo]]:
+        """Enumerate visible top-level application windows via Win32 EnumWindows."""
+        if not self.is_windows:
+            return []
+        try:
+            import ctypes
+            import ctypes.wintypes
+            import psutil  # type: ignore[import-untyped]
+        except Exception:
+            return []
+
+        user32 = ctypes.windll.user32
+        fg_hwnd = int(user32.GetForegroundWindow() or 0)
+        excluded_classes = {"Progman", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "WorkerW"}
+        results: list[tuple[Any, WindowInfo]] = []
+
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = (buf.value or "").strip()
+                if not title:
+                    return True
+
+                cls_buf = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, cls_buf, 256)
+                if cls_buf.value in excluded_classes:
+                    return True
+
+                pid = ctypes.wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                pid_int = int(pid.value)
+                app_name = title.split(" - ")[-1].strip() if " - " in title else title
+                try:
+                    app_name = psutil.Process(pid_int).name()
+                except Exception:
+                    pass
+
+                state = "normal"
+                if user32.IsIconic(hwnd):
+                    state = "minimized"
+                elif user32.IsZoomed(hwnd):
+                    state = "maximized"
+
+                is_hung = False
+                try:
+                    is_hung = bool(user32.IsHungAppWindow(hwnd))
+                except Exception:
+                    pass
+
+                results.append(
+                    (
+                        hwnd,
+                        WindowInfo(
+                            handle=int(hwnd),
+                            title=title,
+                            app_name=app_name,
+                            process_id=pid_int,
+                            state=state,
+                            is_active=(int(hwnd) == fg_hwnd),
+                            backend="win32_enum",
+                            is_hung=is_hung,
+                        ),
+                    )
+                )
+            except Exception:
+                pass
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        return results
+
     def list_open_windows(self) -> list[WindowInfo]:
         items = self._query_windows("uia")
         if not items:
             items = self._query_windows("win32")
+        if not items:
+            items = self._query_win32_enum()
         return [info for _, info in items]
 
-    def _find_window(self, title: str | None = None, handle: int | None = None) -> tuple[Any | None, WindowInfo | None]:
+    def _find_window(
+        self,
+        title: str | None = None,
+        handle: int | None = None,
+        pid: int | None = None,
+        process_name: str | None = None,
+    ) -> tuple[Any | None, WindowInfo | None]:
         for backend in ("uia", "win32"):
             items = self._query_windows(backend)
             if handle is not None:
                 for win, info in items:
                     if info.handle == handle:
+                        return win, info
+            if pid is not None:
+                for win, info in items:
+                    if info.process_id == pid:
+                        return win, info
+            if process_name:
+                pn = process_name.lower().strip()
+                for win, info in items:
+                    if pn in info.app_name.lower():
                         return win, info
             if title:
                 q = title.lower().strip()
@@ -341,6 +447,31 @@ class WindowsSystemBackend:
                     if info.is_active:
                         return win, info
                 return items[0]
+        # Fallback to direct Win32 EnumWindows if pywinauto backends missed the target
+        enum_items = self._query_win32_enum()
+        if handle is not None:
+            for win, info in enum_items:
+                if info.handle == handle:
+                    return win, info
+        if pid is not None:
+            for win, info in enum_items:
+                if info.process_id == pid:
+                    return win, info
+        if process_name:
+            pn = process_name.lower().strip()
+            for win, info in enum_items:
+                if pn in info.app_name.lower():
+                    return win, info
+        if title:
+            q = title.lower().strip()
+            for win, info in enum_items:
+                if q in info.title.lower() or q in info.app_name.lower():
+                    return win, info
+        elif enum_items:
+            for win, info in enum_items:
+                if info.is_active:
+                    return win, info
+            return enum_items[0]
         return None, None
 
     def focus_window(self, title: str | None = None, handle: int | None = None) -> tuple[bool, WindowInfo | None, str]:
@@ -348,9 +479,41 @@ class WindowsSystemBackend:
         if not win or not info:
             return False, None, f"Could not find open window matching '{title or handle}'."
         try:
-            if info.state == "minimized":
-                win.restore()
-            win.set_focus()
+            if isinstance(win, int):
+                import ctypes
+                user32 = ctypes.windll.user32
+                kernel32 = ctypes.windll.kernel32
+                if info.state == "minimized":
+                    user32.ShowWindow(win, 9)  # SW_RESTORE
+                else:
+                    user32.ShowWindow(win, 5)  # SW_SHOW
+                fg_before = int(user32.GetForegroundWindow() or 0)
+                if fg_before and fg_before != win:
+                    fg_tid = user32.GetWindowThreadProcessId(fg_before, None)
+                    cur_tid = kernel32.GetCurrentThreadId()
+                    if fg_tid and cur_tid and fg_tid != cur_tid:
+                        user32.AttachThreadInput(cur_tid, fg_tid, True)
+                        user32.BringWindowToTop(win)
+                        user32.SetForegroundWindow(win)
+                        user32.AttachThreadInput(cur_tid, fg_tid, False)
+                    else:
+                        user32.BringWindowToTop(win)
+                        user32.SetForegroundWindow(win)
+                else:
+                    user32.BringWindowToTop(win)
+                    user32.SetForegroundWindow(win)
+                fg = int(user32.GetForegroundWindow() or 0)
+                if fg != info.handle:
+                    return False, info, f"Attempted to focus '{info.title}', but foreground window is {fg}."
+            else:
+                if info.state == "minimized":
+                    win.restore()
+                win.set_focus()
+                if self.is_windows:
+                    import ctypes
+                    fg = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+                    if fg and fg != info.handle:
+                        return False, info, f"Attempted to focus '{info.title}', but foreground window is {fg}."
             info.state = "normal" if info.state == "minimized" else info.state
             info.is_active = True
             return True, info, f"Focused '{info.title}'."
@@ -367,6 +530,24 @@ class WindowsSystemBackend:
         if not win or not info:
             return False, None, f"Could not find open window matching '{title or handle}'."
         try:
+            if isinstance(win, int):
+                import ctypes
+                user32 = ctypes.windll.user32
+                if action == "minimize":
+                    user32.ShowWindow(win, 6)  # SW_MINIMIZE
+                    info.state = "minimized"
+                elif action == "maximize":
+                    user32.ShowWindow(win, 3)  # SW_MAXIMIZE
+                    info.state = "maximized"
+                elif action == "restore":
+                    user32.ShowWindow(win, 9)  # SW_RESTORE
+                    info.state = "normal"
+                elif action == "close":
+                    WM_CLOSE = 0x0010
+                    user32.PostMessageW(win, WM_CLOSE, 0, 0)
+                    return True, info, f"Sent graceful close to '{info.title}'."
+                return True, info, f"Window '{info.title}' state is now {info.state}."
+
             if action == "minimize":
                 win.minimize()
                 info.state = "minimized"

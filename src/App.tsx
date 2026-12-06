@@ -9,6 +9,8 @@ import { WakeWordService } from "./services/wake-word";
 import { ParticleOrbScene } from "./components/ParticleOrbScene";
 import { ConversationUI } from "./components/ConversationUI";
 import { SettingsModal } from "./components/SettingsModal";
+import { TaskBoxPanel } from "./components/TaskBoxPanel";
+import { DesktopConversationPanel } from "./components/DesktopConversationPanel";
 import { AudioReactiveController } from "./lib/audio-reactive";
 import {
   SessionState,
@@ -494,6 +496,12 @@ export default function App() {
         onToggleMusicPlayback={handleToggleMusicPlayback}
         onStopMusic={handleStopMusic}
       />
+
+      {/* DESKTOP TASK BOX (20% LEFT) & CONVERSATION PANEL (80% RIGHT) */}
+      <div className="pointer-events-none fixed inset-x-3 top-14 z-20 flex flex-col md:flex-row items-start justify-between gap-3">
+        <TaskBoxPanel />
+        <DesktopConversationPanel />
+      </div>
 
       {/* SIMPLE PREFERENCES MODAL */}
       <SettingsModal
