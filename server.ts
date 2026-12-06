@@ -660,8 +660,8 @@ const proxyToAutomation = async (req: express.Request, res: express.Response, ta
   }
 };
 
-app.all("/api/tasks*", (req, res) => proxyToAutomation(req, res, req.path.replace(/^\/api/, "")));
-app.all("/api/conversations*", (req, res) => proxyToAutomation(req, res, req.path.replace(/^\/api/, "")));
+app.use("/api/tasks", (req, res) => proxyToAutomation(req, res, `/tasks${req.url === "/" ? "" : req.url}`));
+app.use("/api/conversations", (req, res) => proxyToAutomation(req, res, `/conversations${req.url === "/" ? "" : req.url}`));
 
 // Track in-flight /api/chat requests to prevent duplicate concurrent execution
 const inFlightChatRequests = new Map<string, number>();

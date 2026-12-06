@@ -241,17 +241,25 @@ def create_app(
         supports_cancel = bool(body.get("supports_cancel", True))
 
         async def _default_runner(ctx: Any) -> dict[str, Any]:
-            await ctx.log(f"Executing: {user_request}")
-            await ctx.set_progress(0.25, "Initializing")
+            action = str(body.get("action") or "get_system_info")
+            params = dict(body.get("params") or {})
+            confirmed = bool(body.get("confirmed", False))
+            await ctx.log(f"Dispatching '{action}' via AgentOrchestrator: {user_request}")
+            await ctx.set_progress(0.25, f"Executing {action}")
             await ctx.check_pause_or_cancel()
-            res = await engine.execute_action(
-                action=str(body.get("action") or "get_system_info"),
-                params=dict(body.get("params") or {}),
-                confirmed=bool(body.get("confirmed", False)),
+            res = await orchestrator.execute_tool(
+                name=action,
+                params=params,
+                confirmed=confirmed,
+                command_id=body.get("command_id"),
             )
-            await ctx.set_progress(0.9, "Finalizing")
+            res_dict = res.to_dict() if hasattr(res, "to_dict") else (res if isinstance(res, dict) else {"ok": False, "error": str(res)})
             await ctx.check_pause_or_cancel()
-            return res.to_dict() if hasattr(res, "to_dict") else res
+            if not res_dict.get("ok"):
+                err_msg = str(res_dict.get("error") or res_dict.get("message") or f"Action '{action}' failed")
+                raise RuntimeError(err_msg)
+            await ctx.set_progress(0.95, "Verified")
+            return res_dict
 
         rec = await task_manager.create_task(
             name=name,
@@ -343,6 +351,17 @@ def create_app(
             error=body.get("error"),
         )
         return {"ok": True, "message": msg}
+
+    @app.patch("/conversations/{session_id}", dependencies=[Depends(require_local_auth)])
+    async def update_conversation(session_id: str, body: dict[str, Any]) -> Any:
+        updated = False
+        if "title" in body and body["title"]:
+            updated = conversation_store.rename_session(session_id, str(body["title"])) or updated
+        if "archived" in body:
+            updated = conversation_store.archive_session(session_id, bool(body["archived"])) or updated
+        if not updated:
+            return JSONResponse(status_code=404, content={"ok": False, "error": "SESSION_NOT_FOUND"})
+        return {"ok": True, "session": conversation_store.get_session(session_id)}
 
     @app.delete("/conversations/{session_id}", dependencies=[Depends(require_local_auth)])
     async def delete_conversation(session_id: str) -> Any:

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { MessageSquare, Plus, Search, Send, Trash2 } from "lucide-react";
+import { Download, Edit3, MessageSquare, Plus, Search, Send, Trash2 } from "lucide-react";
 
 interface ConversationSession {
   session_id: string;
@@ -94,6 +94,34 @@ export const DesktopConversationPanel: React.FC = () => {
     }
   };
 
+  const handleRenameSession = async (sessionId: string) => {
+    const current = sessions.find((s) => s.session_id === sessionId);
+    const nextTitle = window.prompt("Rename conversation:", current?.title || "Conversation");
+    if (!nextTitle || !nextTitle.trim()) return;
+    const res = await fetch(`/api/conversations/${sessionId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: nextTitle.trim() }),
+    });
+    const data = await res.json();
+    if (data.ok && data.session) {
+      setSessions((prev) => prev.map((s) => (s.session_id === sessionId ? { ...s, title: data.session.title } : s)));
+    }
+  };
+
+  const handleExportSession = async (sessionId: string) => {
+    const res = await fetch(`/api/conversations/${sessionId}/export`);
+    const data = await res.json();
+    if (!data.ok || !data.export) return;
+    const blob = new Blob([JSON.stringify(data.export, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${sessionId}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = input.trim();
@@ -158,7 +186,7 @@ export const DesktopConversationPanel: React.FC = () => {
   return (
     <section
       aria-label="Conversation History"
-      className="pointer-events-auto flex-1 max-w-[78vw] max-h-[72vh] flex flex-col rounded-2xl border border-white/10 bg-black/60 backdrop-blur-xl shadow-2xl overflow-hidden text-xs text-white/90"
+      className="pointer-events-auto w-full h-full flex flex-col rounded-2xl border border-white/10 bg-black/60 backdrop-blur-xl shadow-2xl overflow-hidden text-xs text-white/90"
     >
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-white/10 bg-white/5">
         <div className="flex items-center gap-2">
@@ -185,14 +213,32 @@ export const DesktopConversationPanel: React.FC = () => {
             <Plus className="w-3 h-3" />
           </button>
           {activeSessionId && (
-            <button
-              type="button"
-              onClick={() => handleDeleteSession(activeSessionId)}
-              className="p-1 rounded hover:bg-rose-500/20 text-white/60 hover:text-rose-300"
-              title="Delete session"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => handleRenameSession(activeSessionId)}
+                className="p-1 rounded hover:bg-white/15 text-white/60 hover:text-white"
+                title="Rename session"
+              >
+                <Edit3 className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportSession(activeSessionId)}
+                className="p-1 rounded hover:bg-white/15 text-white/60 hover:text-white"
+                title="Export session JSON"
+              >
+                <Download className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteSession(activeSessionId)}
+                className="p-1 rounded hover:bg-rose-500/20 text-white/60 hover:text-rose-300"
+                title="Delete session"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </>
           )}
         </div>
 
